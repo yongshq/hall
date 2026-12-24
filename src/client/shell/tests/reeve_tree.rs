@@ -207,6 +207,35 @@ fn reeves_sit_at_the_top_with_their_hands_beneath_and_plain_workspaces_apart() {
 }
 
 #[test]
+fn reeves_follow_hall_s_workspace_order_not_the_listing_s() {
+    // A `/clear` and resume gives a reeve a new session, which moves it in the listing: the
+    // listing now names bertil before ansel, while hall's workspaces still read ansel, bertil.
+    let mut listing = listing();
+    listing.reeves.swap(0, 1);
+    let mut state = reeve_state(listing.clone());
+    let tree = tree_rows(&compose(&mut state));
+    assert_eq!(tree[2], " · ansel");
+    assert_eq!(tree[5], " · bertil");
+
+    // Moving bertil's workspace above ansel's moves its reeve with it.
+    let mut snapshot = hall_dev_snapshot();
+    snapshot.workspaces.swap(0, 1);
+    state.set_snapshot(Box::new(snapshot));
+    let tree = tree_rows(&compose(&mut state));
+    assert_eq!(tree[2], " · bertil");
+    assert_eq!(tree[4], " · ansel");
+
+    // A reeve whose pane hall does not have sorts after those it has, though the listing
+    // names it first.
+    let mut listing = listing.clone();
+    listing.reeves[0].session.pane_id = None;
+    let mut state = reeve_state(listing);
+    let tree = tree_rows(&compose(&mut state));
+    assert_eq!(tree[2], " · ansel");
+    assert_eq!(tree[5], " · bertil         no pane");
+}
+
+#[test]
 fn the_key_help_line_is_the_bottom_row() {
     let mut state = reeve_state(listing());
     let frame = compose(&mut state);
@@ -961,15 +990,16 @@ fn the_walk_line_names_the_navigate_keys_as_bound() {
 
 #[test]
 fn digits_in_the_walk_follow_the_trees_order() {
-    // The listing names bertil before ansel, against hall's workspace order.
+    // The listing names bertil before ansel; the tree, and so the digits, follow hall's
+    // workspace order (decision 78).
     let mut listing = listing();
     listing.reeves.swap(0, 1);
     let mut state = reeve_state(listing);
     let tree = tree_rows(&compose(&mut state));
-    assert_eq!(tree[2], " · bertil");
+    assert_eq!(tree[2], " · ansel");
 
     state.handle_input_bytes(b"\x02w");
-    let pick = state.handle_input_bytes(b"1");
+    let pick = state.handle_input_bytes(b"2");
     assert_eq!(state.mode, ClientShellMode::Terminal);
     assert!(matches!(
         picked_method(&pick),

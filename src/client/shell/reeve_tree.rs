@@ -1,5 +1,5 @@
 //! hall: the reeve tree in the sidebar (plan step 3, decisions 12, 16, 17, 34, 49 to 56, 70,
-//! 73; the alert highlight of plan step 4, decisions 62 and 63).
+//! 73, 78; the alert highlight of plan step 4, decisions 62 and 63).
 //!
 //! Every reeve the listing places in this hall session sits at the top level, its hands still
 //! working beneath it (reeve = workspace, hand = tab), a mark per hand and a badge per reeve,
@@ -155,11 +155,25 @@ pub(super) fn reeve_tree(
         ..ReeveTree::default()
     };
     let mut reeve_workspaces = HashSet::new();
-    for reeve in listing
+    // Reeves sit in hall's workspace order, which a `/clear` and resume leaves alone though it
+    // gives the reeve a new session in the listing; a reeve whose workspace hall does not have
+    // follows, in the listing's order (decision 78).
+    let mut reeves = listing
         .iter()
         .flat_map(|listing| &listing.reeves)
         .filter(|reeve| reeve.session.in_session(session))
-    {
+        .collect::<Vec<_>>();
+    reeves.sort_by_key(|reeve| {
+        pane(reeve.session.pane_id.as_ref())
+            .and_then(|reeve_pane| {
+                snapshot
+                    .workspaces
+                    .iter()
+                    .position(|workspace| workspace.workspace_id == reeve_pane.workspace_id)
+            })
+            .unwrap_or(usize::MAX)
+    });
+    for reeve in reeves {
         let reeve_pane = pane(reeve.session.pane_id.as_ref());
         let workspace_id = reeve_pane.map(|pane| pane.workspace_id.clone());
         if let Some(workspace_id) = &workspace_id {
@@ -1023,9 +1037,9 @@ impl ClientShellState {
     }
 
     /// A digit in the walk: picks the `index`th reeve or plain workspace in the tree's own order
-    /// (its top-level rows, hands and tabs not counted), as herdr's digits pick the `index`th
-    /// workspace of its list. A digit past the last does nothing. False when the tree is not
-    /// drawn, so herdr's digits run.
+    /// (its top-level rows, hands and tabs not counted; decisions 57, 78), as herdr's digits
+    /// pick the `index`th workspace of its list. A digit past the last does nothing. False when
+    /// the tree is not drawn, so herdr's digits run.
     pub(super) fn pick_navigate_reeve_tree_number(
         &mut self,
         index: usize,
