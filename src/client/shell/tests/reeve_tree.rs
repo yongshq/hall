@@ -236,6 +236,48 @@ fn reeves_follow_hall_s_workspace_order_not_the_listing_s() {
 }
 
 #[test]
+fn reeves_in_one_workspace_follow_their_tabs_then_their_panes() {
+    // xavier's pane sits in ansel's workspace's first tab, yorick's in its second. A `/clear`
+    // and resume of xavier moves it after yorick in the listing; the tree keeps xavier first.
+    let reeve = |name: &str, pane: &str| {
+        serde_json::json!({
+            "name": name, "live": true,
+            "session": { "backend": "hall", "name": "hall-dev", "pane_id": pane }
+        })
+    };
+    let reeve_rows = |state: &mut ClientShellState| {
+        tree_rows(&compose(state))
+            .into_iter()
+            .filter(|row| row.starts_with(" · "))
+            .collect::<Vec<_>>()
+    };
+    let listing: ReeveListing = serde_json::from_value(serde_json::json!({
+        "version": 1,
+        "reeves": [reeve("yorick", "p_a1"), reeve("xavier", "p_a0")],
+        "errands": []
+    }))
+    .expect("listing");
+    let mut state = reeve_state(listing);
+    assert_eq!(reeve_rows(&mut state), [" · xavier", " · yorick"]);
+
+    // Two reeves split in one tab follow their panes' places in it.
+    let listing: ReeveListing = serde_json::from_value(serde_json::json!({
+        "version": 1,
+        "reeves": [reeve("yorick", "p_a0b"), reeve("xavier", "p_a0")],
+        "errands": []
+    }))
+    .expect("listing");
+    let mut state = reeve_state(listing);
+    let mut snapshot = hall_dev_snapshot();
+    let mut split = snapshot.panes[0].clone();
+    split.pane_id = "p_a0b".into();
+    split.focused = false;
+    snapshot.panes.insert(1, split);
+    state.set_snapshot(Box::new(snapshot));
+    assert_eq!(reeve_rows(&mut state), [" · xavier", " · yorick"]);
+}
+
+#[test]
 fn the_key_help_line_is_the_bottom_row() {
     let mut state = reeve_state(listing());
     let frame = compose(&mut state);
@@ -990,13 +1032,19 @@ fn the_walk_line_names_the_navigate_keys_as_bound() {
 
 #[test]
 fn digits_in_the_walk_follow_the_trees_order() {
-    // The listing names bertil before ansel; the tree, and so the digits, follow hall's
-    // workspace order (decision 78).
+    // The listing names bertil before ansel, and hall's workspaces read ansel, scratch, bertil.
+    // The tree reads ansel, bertil, then scratch under `other` (decision 78), and the digits
+    // follow the tree, not the listing nor hall's workspace list (decision 57).
     let mut listing = listing();
     listing.reeves.swap(0, 1);
     let mut state = reeve_state(listing);
+    let mut snapshot = hall_dev_snapshot();
+    snapshot.workspaces.swap(1, 2);
+    state.set_snapshot(Box::new(snapshot));
     let tree = tree_rows(&compose(&mut state));
     assert_eq!(tree[2], " · ansel");
+    assert_eq!(tree[5], " · bertil");
+    assert_eq!(tree[9], " ○ scratch");
 
     state.handle_input_bytes(b"\x02w");
     let pick = state.handle_input_bytes(b"2");

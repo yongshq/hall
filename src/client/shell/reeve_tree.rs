@@ -156,8 +156,9 @@ pub(super) fn reeve_tree(
     };
     let mut reeve_workspaces = HashSet::new();
     // Reeves sit in hall's workspace order, which a `/clear` and resume leaves alone though it
-    // gives the reeve a new session in the listing; a reeve whose workspace hall does not have
-    // follows, in the listing's order (decision 78).
+    // gives the reeve a new session in the listing; two reeves in one workspace sit in the order
+    // of their tabs there, then of their panes in the tab. A reeve whose workspace hall does not
+    // have follows, in the listing's order (decision 78).
     let mut reeves = listing
         .iter()
         .flat_map(|listing| &listing.reeves)
@@ -166,12 +167,24 @@ pub(super) fn reeve_tree(
     reeves.sort_by_key(|reeve| {
         pane(reeve.session.pane_id.as_ref())
             .and_then(|reeve_pane| {
-                snapshot
+                let workspace = snapshot
                     .workspaces
                     .iter()
-                    .position(|workspace| workspace.workspace_id == reeve_pane.workspace_id)
+                    .position(|workspace| workspace.workspace_id == reeve_pane.workspace_id)?;
+                let tab = snapshot
+                    .tabs
+                    .iter()
+                    .position(|tab| tab.tab_id == reeve_pane.tab_id)
+                    .unwrap_or(usize::MAX);
+                // Hall lists panes by workspace, tab, then their place in the tab's layout.
+                let pane = snapshot
+                    .panes
+                    .iter()
+                    .position(|pane| pane.pane_id == reeve_pane.pane_id)
+                    .unwrap_or(usize::MAX);
+                Some((workspace, tab, pane))
             })
-            .unwrap_or(usize::MAX)
+            .unwrap_or((usize::MAX, usize::MAX, usize::MAX))
     });
     for reeve in reeves {
         let reeve_pane = pane(reeve.session.pane_id.as_ref());
