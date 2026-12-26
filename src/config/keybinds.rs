@@ -1132,11 +1132,12 @@ pub fn format_key_combo(binding: KeyCombo) -> String {
     if modifiers.contains(KeyModifiers::ALT) {
         parts.push("alt".to_string());
     }
-    if modifiers.contains(KeyModifiers::SHIFT) && !matches!(code, KeyCode::BackTab) {
-        parts.push("shift".to_string());
-    }
+    // hall: cmd/super before shift, so a label reads `cmd+shift+a` as the docs and config write it.
     if modifiers.contains(KeyModifiers::SUPER) {
         parts.push(super_modifier_label().to_string());
+    }
+    if modifiers.contains(KeyModifiers::SHIFT) && !matches!(code, KeyCode::BackTab) {
+        parts.push("shift".to_string());
     }
     if modifiers.contains(KeyModifiers::HYPER) {
         parts.push("hyper".to_string());
@@ -1792,6 +1793,32 @@ close_tab = "X"
         assert_eq!(
             format_key_combo((KeyCode::BackTab, KeyModifiers::CONTROL | KeyModifiers::ALT)),
             "ctrl+alt+shift+tab"
+        );
+    }
+
+    #[test]
+    fn format_puts_cmd_before_shift() {
+        let cmd = super_modifier_label();
+        assert_eq!(
+            format_key_combo((
+                KeyCode::Char('a'),
+                KeyModifiers::SUPER | KeyModifiers::SHIFT
+            )),
+            format!("{cmd}+shift+a")
+        );
+        assert_eq!(
+            format_key_combo((
+                KeyCode::Char('a'),
+                KeyModifiers::CONTROL | KeyModifiers::SUPER | KeyModifiers::SHIFT
+            )),
+            format!("ctrl+{cmd}+shift+a")
+        );
+        assert_eq!(
+            format_key_combo((
+                KeyCode::Char('a'),
+                KeyModifiers::CONTROL | KeyModifiers::SHIFT
+            )),
+            "ctrl+shift+a"
         );
     }
 

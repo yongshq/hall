@@ -914,6 +914,10 @@ fn render_navigator_overlay(
     })
 }
 
+// hall: the help's key column grows to its widest key up to this width, the default
+// `h / j / k / l / left / right`; a longer key widens only its own row, not every row.
+const HELP_KEY_COLUMN_MAX: usize = 28;
+
 fn help_lines(
     keybinds: &LiveKeybindConfig,
     query: &str,
@@ -929,7 +933,8 @@ fn help_lines(
         .iter()
         .flat_map(|(_, entries)| entries.iter().map(|(key, _)| key.chars().count()))
         .max()
-        .unwrap_or(8);
+        .unwrap_or(8)
+        .min(HELP_KEY_COLUMN_MAX);
     if groups.is_empty() {
         let message = " no matching keybinds";
         return vec![(

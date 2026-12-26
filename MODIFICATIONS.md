@@ -240,3 +240,13 @@ Hall is a modified version of herdr v0.9.0 (commit b99002ac99b09e00b4ca692436cb1
 | `src/main.rs` | The default config text lists the three keys and what the direct ones need. |
 | `docs/next/website/src/data/config-reference.json` | `keys.quick_switch`'s new default. |
 | `docs/next/website/src/content/docs/keyboard.mdx` | Quick switch on `cmd+shift+a` and `ctrl+shift+a` in hall itself, which terminals send them (the kitty keyboard protocol) and which do not, Ghostty on Linux's own `ctrl+shift+a`; the Ghostty `text:` recipe is gone. |
+
+## Quick switch keys, review mends (2026-12-26)
+
+| File | Change |
+|---|---|
+| `src/config/keybinds.rs` | A key label puts cmd/super before shift, so `cmd+shift+a` reads as the config and docs write it; a test of the order. |
+| `src/input/keybind_help.rs` | The help's quick switch row merges direct keys that differ only in their first modifier, `prefix+a / cmd|ctrl+shift+a`; a test. |
+| `src/client/shell/overlays.rs` | The help's key column grows to its widest key only up to 28 columns, so one long key widens its own row, not every row. |
+| `src/main.rs` | The default config text says kitty holds `ctrl+shift+a` until `map kitty_mod+a`, and iTerm2's Edit menu may take `cmd+shift+a`. |
+| `docs/next/website/src/content/docs/keyboard.mdx` | Which terminals bind the keys themselves: Ghostty on Linux, kitty's `kitty_mod+a` sequences, iTerm2's Select Output of Last Command, and the macOS Service on `cmd+shift+a` while text is selected. |

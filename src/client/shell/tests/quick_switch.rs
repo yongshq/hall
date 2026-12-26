@@ -645,10 +645,20 @@ fn ctrl_shift_a_after_a_search_opens_the_row_it_highlighted() {
 fn ctrl_shift_a_release_and_repeat_do_not_switch_again() {
     let mut state = state_back_from_pane_2();
     state.handle_input_bytes(b"\x1b[97:65;6u");
+    // Holding the key: the terminal sends repeat events (`:2`) until the release (`:3`).
+    for _ in 0..3 {
+        let repeat = state.handle_input_bytes(b"\x1b[97:65;6:2u");
+        assert!(repeat.actions.is_empty());
+        assert_eq!(pane_key_requests(&repeat), 0);
+        assert!(focused_pane_requests(&repeat).is_empty());
+        assert!(navigator_of(&state).quick_switch);
+        assert_eq!(highlighted(&state), pane(&state, "pane_2"));
+    }
     let release = state.handle_input_bytes(b"\x1b[97:65;6:3u");
     assert!(release.actions.is_empty());
     assert_eq!(pane_key_requests(&release), 0);
     assert!(navigator_of(&state).quick_switch);
+    assert_eq!(highlighted(&state), pane(&state, "pane_2"));
 }
 
 #[test]
@@ -701,4 +711,47 @@ new_tab = "ctrl+shift+a"
     let new_tab = &keybinds.new_tab.bindings[0].trigger;
     assert!(new_tab.is_direct());
     assert_eq!(new_tab.combo(), ctrl_shift_a);
+}
+
+/// The help's labels that do not sit whole on one row beside their key, at `cols` wide.
+fn help_labels_wrapped(config_toml: &str, cols: u16) -> Vec<String> {
+    let config = toml::from_str::<Config>(config_toml).expect("config");
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+    let mut rows = Vec::new();
+    for scroll in 0..200 {
+        state.overlay = Some(ClientShellOverlay::Help(ClientHelpOverlay {
+            query: String::new(),
+            search_focused: false,
+            scroll,
+        }));
+        let frame = state.compose(cols, 45).expect("help overlay");
+        rows.extend(frame.cells.chunks(frame.width as usize).map(|row| {
+            row.iter()
+                .map(|cell| cell.symbol.as_str())
+                .collect::<String>()
+        }));
+    }
+    let keybinds = &state.config.keybinds;
+    crate::input::keybind_help_groups(&keybinds.keybinds, keybinds.prefix)
+        .into_iter()
+        .flat_map(|(_, entries)| entries)
+        .filter(|(key, label)| {
+            !rows
+                .iter()
+                .any(|row| row.contains(&format!(" {key} ")) && row.contains(&**label))
+        })
+        .map(|(_, label)| label.into_owned())
+        .collect()
+}
+
+#[test]
+fn the_direct_keys_wrap_no_help_row_at_60_columns() {
+    // quick_switch's keys before cmd+shift+a and ctrl+shift+a joined them.
+    let before = help_labels_wrapped("[keys]\nquick_switch = \"prefix+a\"\n", 60);
+    let now = help_labels_wrapped("", 60);
+    assert_eq!(now, before);
+    assert!(!now.iter().any(|label| label == "quick switch"));
+    assert!(help_labels_wrapped("", 160).is_empty());
 }

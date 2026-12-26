@@ -31,6 +31,35 @@ fn binding_label(bindings: &ActionKeybinds) -> String {
     bindings.label().unwrap_or_else(|| "unset".to_owned())
 }
 
+// hall: direct keys that differ only in their first modifier share one entry, so the
+// default `cmd+shift+a` and `ctrl+shift+a` read `cmd|ctrl+shift+a` and the row stays short.
+fn merged_modifier_label(bindings: &ActionKeybinds) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for label in bindings.labels() {
+        let merged = label.split_once('+').is_some_and(|(head, rest)| {
+            head != "prefix"
+                && parts.iter_mut().any(|part| {
+                    let Some((heads, part_rest)) = part.split_once('+') else {
+                        return false;
+                    };
+                    if heads == "prefix" || part_rest != rest {
+                        return false;
+                    }
+                    *part = format!("{heads}|{head}+{rest}");
+                    true
+                })
+        });
+        if !merged {
+            parts.push(label);
+        }
+    }
+    if parts.is_empty() {
+        "unset".to_owned()
+    } else {
+        parts.join(" / ")
+    }
+}
+
 fn indexed_label(bindings: &[IndexedKeybind]) -> String {
     if bindings.is_empty() {
         return "unset".to_owned();
@@ -115,7 +144,10 @@ pub(crate) fn keybind_help_groups(
                     "workspace navigation",
                 ),
                 entry(binding_label(&keybinds.goto), "session navigator"),
-                entry(binding_label(&keybinds.quick_switch), "quick switch"),
+                entry(
+                    merged_modifier_label(&keybinds.quick_switch),
+                    "quick switch",
+                ),
                 entry(binding_label(&keybinds.new_workspace), "new workspace"),
                 entry(binding_label(&keybinds.new_worktree), "new worktree"),
                 entry(binding_label(&keybinds.open_worktree), "open worktree"),
@@ -266,5 +298,28 @@ mod tests {
         assert_eq!(filtered.len(), 1);
         assert_eq!(filtered[0].1[0].1, "close pane");
         assert!(filter_keybind_help_groups(groups(), "panes").is_empty());
+    }
+
+    #[test]
+    fn quick_switch_label_merges_its_direct_keys() {
+        let cmd = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "super"
+        };
+        let keybinds = crate::config::Config::default().keybinds();
+        assert_eq!(
+            merged_modifier_label(&keybinds.quick_switch),
+            format!("prefix+a / {cmd}|ctrl+shift+a")
+        );
+        let labels = ["prefix+a", "prefix+shift+a", "ctrl+shift+a", "alt+b"].map(String::from);
+        assert_eq!(
+            merged_modifier_label(&ActionKeybinds::from_labels(&labels).unwrap()),
+            "prefix+a / prefix+shift+a / ctrl+shift+a / alt+b"
+        );
+        assert_eq!(
+            merged_modifier_label(&ActionKeybinds::from_labels(&[]).unwrap()),
+            "unset"
+        );
     }
 }
