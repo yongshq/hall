@@ -60,6 +60,27 @@ fn merged_modifier_label(bindings: &ActionKeybinds) -> String {
     }
 }
 
+// hall: the key text the help filter searches: the shown key plus each merged entry
+// written out in full, so `cmd+shift+a` and `ctrl+shift+a` find `cmd|ctrl+shift+a`.
+fn key_search_text(key: &str) -> String {
+    let mut text = key.to_owned();
+    for part in key.split(" / ") {
+        let Some((heads, rest)) = part.split_once('+') else {
+            continue;
+        };
+        if !heads.contains('|') {
+            continue;
+        }
+        for head in heads.split('|') {
+            text.push_str(" / ");
+            text.push_str(head);
+            text.push('+');
+            text.push_str(rest);
+        }
+    }
+    text
+}
+
 fn indexed_label(bindings: &[IndexedKeybind]) -> String {
     if bindings.is_empty() {
         return "unset".to_owned();
@@ -263,7 +284,8 @@ pub(crate) fn filter_keybind_help_groups(
             let entries = entries
                 .into_iter()
                 .filter(|(key, label)| {
-                    key.to_lowercase().contains(&query) || label.to_lowercase().contains(&query)
+                    key_search_text(key).to_lowercase().contains(&query)
+                        || label.to_lowercase().contains(&query)
                 })
                 .collect::<Vec<_>>();
             (!entries.is_empty()).then_some((group, entries))
@@ -321,5 +343,35 @@ mod tests {
             merged_modifier_label(&ActionKeybinds::from_labels(&[]).unwrap()),
             "unset"
         );
+    }
+
+    #[test]
+    fn filter_finds_quick_switch_by_each_full_key() {
+        let cmd = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "super"
+        };
+        let keybinds = crate::config::Config::default().keybinds();
+        let help = || keybind_help_groups(&keybinds, (KeyCode::Char('b'), KeyModifiers::CONTROL));
+        for query in [
+            format!("{cmd}+shift+a"),
+            "CTRL+shift+a".to_owned(),
+            "quick".to_owned(),
+            format!("{cmd}|ctrl"),
+        ] {
+            let filtered = filter_keybind_help_groups(help(), &query);
+            let rows: Vec<_> = filtered.iter().flat_map(|(_, entries)| entries).collect();
+            assert!(
+                rows.iter().any(|(key, label)| label == "quick switch"
+                    && key == &format!("prefix+a / {cmd}|ctrl+shift+a")),
+                "{query} found {rows:?}"
+            );
+        }
+        assert_eq!(
+            key_search_text("prefix+a / cmd|ctrl+shift+a"),
+            "prefix+a / cmd|ctrl+shift+a / cmd+shift+a / ctrl+shift+a"
+        );
+        assert_eq!(key_search_text("h / j / left"), "h / j / left");
     }
 }
