@@ -423,6 +423,8 @@ pub(super) struct ClientNavigatorRow {
     pub(super) stale: bool,
     pub(super) current: bool,
     pub(super) target: ClientNavigatorTarget,
+    // hall: the row matches the search itself, not only as a header kept for its children.
+    pub(super) matches: bool,
 }
 
 #[derive(Debug)]

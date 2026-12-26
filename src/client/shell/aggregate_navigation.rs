@@ -173,13 +173,13 @@ pub(super) fn navigator_rows(
                                     endpoint_id: endpoint.endpoint_id.clone(),
                                     pane_id: pane.pane_id.clone(),
                                 },
+                                matches: true,
                             });
                         }
                     }
-                    if !filtering
-                        || filter(tab.agent_status) && (endpoint_query_matches || text(&tab.label))
-                        || !panes.is_empty()
-                    {
+                    let tab_matches =
+                        filter(tab.agent_status) && (endpoint_query_matches || text(&tab.label));
+                    if !filtering || tab_matches || !panes.is_empty() {
                         children.push(ClientNavigatorRow {
                             depth: 1 + depth_offset,
                             label: tab.label.clone(),
@@ -198,6 +198,7 @@ pub(super) fn navigator_rows(
                                 endpoint_id: endpoint.endpoint_id.clone(),
                                 tab_id: tab.tab_id.clone(),
                             },
+                            matches: tab_matches,
                         });
                         children.extend(panes);
                     }
@@ -217,6 +218,7 @@ pub(super) fn navigator_rows(
                             endpoint_id: endpoint.endpoint_id.clone(),
                             workspace_id: workspace.workspace_id.clone(),
                         },
+                        matches: workspace_matches,
                     });
                     if navigator.expanded_workspaces.contains(&key) || filtering {
                         endpoint_rows.extend(children);
@@ -236,6 +238,7 @@ pub(super) fn navigator_rows(
                     target: ClientNavigatorTarget::Machine {
                         endpoint_id: endpoint.endpoint_id.clone(),
                     },
+                    matches: endpoint_query_matches,
                 });
             }
             rows.extend(endpoint_rows);
@@ -250,6 +253,12 @@ pub(super) fn navigator_selected_index(
 ) -> Option<usize> {
     match navigator.selected.as_ref() {
         Some(target) => rows.iter().position(|row| row.target == *target),
+        // hall: while searching, the first row that matches itself, so enter opens the
+        // tab or pane typed, not the workspace header kept above it.
+        None if !navigator.query.trim().is_empty() => rows
+            .iter()
+            .position(|row| row.matches)
+            .or((!rows.is_empty()).then_some(0)),
         None => (!rows.is_empty()).then_some(0),
     }
 }

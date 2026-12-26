@@ -67,6 +67,8 @@ Quick switch works like a browser's tab search. `prefix+a` opens the goto picker
 keybind = cmd+shift+a=text:\x02a
 ```
 
+`\x02` is `ctrl+b`, the default prefix, and `a` is quick switch's default key. If you change either, send their bytes instead: with `prefix = "ctrl+a"` the line becomes `text:\x01a`, and with `quick_switch = "prefix+s"` it becomes `text:\x02s`.
+
 The full keymap and the binding syntax live in the [keybinding reference](/docs/configuration/#keybindings).
 
 ## Copy mode

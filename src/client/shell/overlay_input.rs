@@ -249,7 +249,9 @@ impl ClientShellState {
     }
 
     // hall: quick_switch pressed while the navigator is open, as the prefix and then its
-    // key or as a direct binding. Takes the prefix and the key after it either way.
+    // key or as a direct binding. The prefix waits for the next key only when quick_switch
+    // is bound after it and the prefix is not itself a navigator key; a next key that is
+    // not quick_switch's goes on to the navigator as before.
     fn route_navigator_quick_switch_key(
         &mut self,
         key: &crate::input::TerminalKey,
@@ -257,6 +259,16 @@ impl ClientShellState {
     ) -> bool {
         use crate::input::{KeybindAction, KeybindMatch};
 
+        let prefix = self.config.keybinds.prefix;
+        let prefix_waits = !navigator_reads_key(prefix)
+            && self
+                .config
+                .keybinds
+                .keybinds
+                .quick_switch
+                .bindings
+                .iter()
+                .any(|binding| binding.trigger.is_prefix());
         let Some(ClientShellOverlay::Navigator(navigator)) = self.overlay.as_mut() else {
             return false;
         };
@@ -270,11 +282,12 @@ impl ClientShellState {
                 Some(KeybindMatch::Action(KeybindAction::QuickSwitch))
             ) {
                 self.accept_navigator_selection(outcome);
+                outcome.repaint = true;
+                return true;
             }
-            outcome.repaint = true;
-            return true;
+            return false;
         }
-        if crate::config::terminal_key_matches_combo(key, self.config.keybinds.prefix) {
+        if prefix_waits && crate::config::terminal_key_matches_combo(key, prefix) {
             navigator.prefix_pending = true;
             return true;
         }
@@ -1202,5 +1215,18 @@ impl ClientShellState {
                 detail: format!("{} — {scope}", workspace.label),
             },
         ));
+    }
+}
+
+// hall: a key the navigator reads itself, typed into the search or moving the highlight.
+// A prefix that is one of these stays that key in the navigator, so it never waits there
+// for quick_switch's key.
+fn navigator_reads_key(combo: (KeyCode, crossterm::event::KeyModifiers)) -> bool {
+    use crossterm::event::KeyModifiers;
+    let (code, modifiers) = crate::config::normalize_key_combo(combo);
+    match code {
+        KeyCode::Esc | KeyCode::Enter | KeyCode::Up | KeyCode::Down | KeyCode::Backspace => true,
+        KeyCode::Char('p' | 'n' | 'u' | 'd') if modifiers.contains(KeyModifiers::CONTROL) => true,
+        _ => modifiers.difference(KeyModifiers::SHIFT).is_empty(),
     }
 }

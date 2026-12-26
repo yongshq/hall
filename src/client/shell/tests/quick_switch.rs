@@ -175,18 +175,101 @@ fn quick_switch_again_opens_the_row_a_search_highlighted() {
     press_quick_switch(&mut state);
     state.handle_input_bytes(b"bran-pane");
     assert_eq!(navigator_of(&state).query, "bran-pane");
-    let highlighted = highlighted(&state);
+    // The match is the pane, not the workspace header kept above it.
+    assert_eq!(highlighted(&state), pane(&state, "pane_2"));
+    let again = press_quick_switch(&mut state);
+    assert_eq!(focused_pane_requests(&again), vec!["pane_2".to_owned()]);
+    assert!(state.overlay.is_none());
+}
+
+/// Workspace aldric holds tabs aldric (focused) and warden-of-aldric; workspace bran.
+fn aldric_state() -> ClientShellState {
+    let mut snapshot = two_workspace_snapshot("pane_1", 1);
+    snapshot.workspaces[0].label = "aldric".into();
+    snapshot.tabs[0].label = "aldric".into();
+    snapshot.tabs.push(ClientShellTab {
+        tab_id: "tab_3".into(),
+        workspace_id: "ws_1".into(),
+        number: 2,
+        label: "warden-of-aldric".into(),
+        custom_label: true,
+        zoomed: false,
+        focused: false,
+        agent_status: crate::api::schema::AgentStatus::Idle,
+    });
+    snapshot.panes.push(ClientShellPane {
+        pane_id: "pane_3".into(),
+        workspace_id: "ws_1".into(),
+        tab_id: "tab_3".into(),
+        label: None,
+        cwd: Some("/repo".into()),
+        foreground_cwd: Some("/repo".into()),
+        focused: false,
+        right_click_passthrough: false,
+    });
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot));
+    state
+}
+
+fn tab(state: &ClientShellState, tab_id: &str) -> ClientNavigatorTarget {
+    ClientNavigatorTarget::Tab {
+        endpoint_id: state.active_endpoint_id.clone(),
+        tab_id: tab_id.into(),
+    }
+}
+
+fn focused_tab_requests(outcome: &ClientShellInput) -> Vec<String> {
+    outcome
+        .actions
+        .iter()
+        .filter_map(|action| match action {
+            ClientShellAction::Endpoint { request, .. } => match &request.method {
+                crate::api::schema::Method::TabFocus(target) => Some(target.tab_id.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn quick_switch_search_enter_opens_the_hand_typed() {
+    let mut state = aldric_state();
+    press_quick_switch(&mut state);
+    state.handle_input_bytes(b"of-ald");
+    assert_eq!(highlighted(&state), tab(&state, "tab_3"));
+    let enter = state.handle_input_bytes(b"\r");
+    assert_eq!(focused_tab_requests(&enter), vec!["tab_3".to_owned()]);
+    assert!(state.overlay.is_none());
+}
+
+#[test]
+fn goto_search_enter_opens_the_hand_typed() {
+    let mut state = aldric_state();
+    state.handle_input_bytes(b"\x02");
+    state.handle_input_bytes(b"g");
+    assert!(!navigator_of(&state).quick_switch);
+    state.handle_input_bytes(b"/");
+    state.handle_input_bytes(b"of-ald");
+    assert_eq!(highlighted(&state), tab(&state, "tab_3"));
+    let enter = state.handle_input_bytes(b"\r");
+    assert_eq!(focused_tab_requests(&enter), vec!["tab_3".to_owned()]);
+    assert!(state.overlay.is_none());
+}
+
+#[test]
+fn quick_switch_search_for_a_reeve_opens_its_workspace() {
+    let mut state = aldric_state();
+    press_quick_switch(&mut state);
+    state.handle_input_bytes(b"aldric");
     assert_eq!(
-        highlighted,
+        highlighted(&state),
         ClientNavigatorTarget::Workspace {
             endpoint_id: state.active_endpoint_id.clone(),
-            workspace_id: "ws_2".into(),
+            workspace_id: "ws_1".into(),
         }
     );
-    let again = press_quick_switch(&mut state);
-    assert!(!again.actions.is_empty());
-    assert!(focused_pane_requests(&again).is_empty());
-    assert!(state.overlay.is_none());
 }
 
 #[test]
@@ -211,16 +294,92 @@ fn quick_switch_esc_closes_and_changes_nothing() {
 }
 
 #[test]
-fn quick_switch_prefix_then_another_key_types_nothing() {
+fn quick_switch_prefix_then_another_key_is_a_navigator_key() {
     let mut state = state_back_from_pane_2();
     press_quick_switch(&mut state);
     state.handle_input_bytes(b"\x02");
+    assert!(navigator_of(&state).prefix_pending);
     let other = state.handle_input_bytes(b"x");
     assert!(other.actions.is_empty());
     let navigator = navigator_of(&state);
-    assert!(navigator.query.is_empty());
+    assert_eq!(navigator.query, "x");
     assert!(!navigator.prefix_pending);
-    assert_eq!(highlighted(&state), pane(&state, "pane_2"));
+}
+
+#[test]
+fn goto_prefix_then_a_filter_key_applies_the_filter() {
+    let mut state = state_back_from_pane_2();
+    state.handle_input_bytes(b"\x02");
+    state.handle_input_bytes(b"g");
+    state.handle_input_bytes(b"\x02");
+    state.handle_input_bytes(b"w");
+    let navigator = navigator_of(&state);
+    assert_eq!(navigator.filter, Some(ClientNavigatorFilter::Working));
+    assert!(!navigator.prefix_pending);
+}
+
+fn state_with_keys(keys: &str) -> ClientShellState {
+    let config = toml::from_str::<Config>(keys).expect("configured keybinds");
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    state.set_snapshot(Box::new(two_workspace_snapshot("pane_2", 1)));
+    state.set_snapshot(Box::new(two_workspace_snapshot("pane_1", 2)));
+    state
+}
+
+#[test]
+fn quick_switch_without_a_prefix_binding_leaves_the_prefix_alone() {
+    let mut state = state_with_keys(
+        r#"
+[keys]
+quick_switch = "ctrl+g"
+"#,
+    );
+    state.handle_input_bytes(&[0x07]);
+    assert!(navigator_of(&state).quick_switch);
+    state.handle_input_bytes(b"\x02");
+    assert!(!navigator_of(&state).prefix_pending);
+    state.handle_input_bytes(b"a");
+    assert_eq!(navigator_of(&state).query, "a");
+}
+
+#[test]
+fn quick_switch_with_a_custom_prefix_takes_its_key_again() {
+    let mut state = state_with_keys(
+        r#"
+[keys]
+prefix = "ctrl+a"
+"#,
+    );
+    state.handle_input_bytes(&[0x01]);
+    state.handle_input_bytes(b"a");
+    assert!(navigator_of(&state).quick_switch);
+    state.handle_input_bytes(&[0x01]);
+    let again = state.handle_input_bytes(b"a");
+    assert_eq!(focused_pane_requests(&again), vec!["pane_2".to_owned()]);
+    assert!(state.overlay.is_none());
+}
+
+#[test]
+fn quick_switch_with_a_navigator_key_prefix_keeps_that_key() {
+    let mut state = state_with_keys(
+        r#"
+[keys]
+prefix = "ctrl+p"
+"#,
+    );
+    state.handle_input_bytes(&[0x10]);
+    state.handle_input_bytes(b"a");
+    assert!(navigator_of(&state).quick_switch);
+    let start = highlighted(&state);
+    assert_eq!(start, pane(&state, "pane_2"));
+    // ctrl+p moves the highlight up, as in any navigator search, and waits for nothing.
+    state.handle_input_bytes(&[0x10]);
+    let navigator = navigator_of(&state);
+    assert!(!navigator.prefix_pending);
+    assert!(navigator.query.is_empty());
+    assert_ne!(highlighted(&state), start);
+    state.handle_input_bytes(b"a");
+    assert_eq!(navigator_of(&state).query, "a");
 }
 
 #[test]
