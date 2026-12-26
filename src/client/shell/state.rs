@@ -437,6 +437,8 @@ pub(super) struct ClientNavigatorOverlay {
     pub(super) expanded_workspaces: HashSet<(ClientEndpointId, String)>,
     // hall: opened by quick_switch, so esc closes it even while searching.
     pub(super) quick_switch: bool,
+    // hall: the row a quick switch opened on, highlighted again whenever its search is empty.
+    pub(super) quick_switch_start: Option<ClientNavigatorTarget>,
     // hall: the prefix arrived; quick_switch's key next opens the highlighted row.
     pub(super) prefix_pending: bool,
 }

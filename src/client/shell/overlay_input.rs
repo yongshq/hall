@@ -211,6 +211,7 @@ impl ClientShellState {
             filter: None,
             expanded_workspaces,
             quick_switch: false,
+            quick_switch_start: None,
             prefix_pending: false,
         };
         let rows =
@@ -246,6 +247,7 @@ impl ClientShellState {
                 navigator.selected = Some(previous);
             }
         }
+        navigator.quick_switch_start = navigator.selected.clone();
     }
 
     // hall: quick_switch pressed while the navigator is open, as the prefix and then its
@@ -337,14 +339,33 @@ impl ClientShellState {
             ClientNavigatorTarget::Machine { endpoint_id } => {
                 self.activate_endpoint(endpoint_id, outcome)
             }
+            // hall: a reeve's workspace shows the reeve's own pane, as the reeve tree's enter
+            // does (decision 53), not whichever tab of it was last active.
             ClientNavigatorTarget::Workspace {
                 endpoint_id,
                 workspace_id,
-            } => self.focus_or_activate(
-                endpoint_id,
-                ClientEndpointFocusTarget::Workspace(workspace_id),
-                outcome,
-            ),
+            } => match (endpoint_id == self.active_endpoint_id)
+                .then(|| self.reeve_pane_in_workspace(&workspace_id))
+                .flatten()
+            {
+                Some(pane_id) => {
+                    let shown = self.focus_or_activate(
+                        endpoint_id,
+                        ClientEndpointFocusTarget::Pane(pane_id.clone()),
+                        outcome,
+                    );
+                    if shown {
+                        // Showing the reeve clears its alert, as the tree's pick does.
+                        self.show_reeve_alerts(&pane_id);
+                    }
+                    shown
+                }
+                None => self.focus_or_activate(
+                    endpoint_id,
+                    ClientEndpointFocusTarget::Workspace(workspace_id),
+                    outcome,
+                ),
+            },
             ClientNavigatorTarget::Tab {
                 endpoint_id,
                 tab_id,
@@ -781,6 +802,14 @@ impl ClientShellState {
                             }
                             navigator.selected = None;
                         }
+                    }
+                    // hall: a quick switch whose search an edit empties again highlights the row
+                    // it opened on, so the key or enter still jumps back.
+                    if navigator.quick_switch
+                        && navigator.selected.is_none()
+                        && navigator.query.trim().is_empty()
+                    {
+                        navigator.selected = navigator.quick_switch_start.clone();
                     }
                     outcome.repaint = true;
                 }
@@ -1220,13 +1249,21 @@ impl ClientShellState {
 
 // hall: a key the navigator reads itself, typed into the search or moving the highlight.
 // A prefix that is one of these stays that key in the navigator, so it never waits there
-// for quick_switch's key.
+// for quick_switch's key. Any other key (ctrl+b, alt+x, f12) the navigator ignores, so as
+// the prefix it waits.
 fn navigator_reads_key(combo: (KeyCode, crossterm::event::KeyModifiers)) -> bool {
     use crossterm::event::KeyModifiers;
     let (code, modifiers) = crate::config::normalize_key_combo(combo);
     match code {
-        KeyCode::Esc | KeyCode::Enter | KeyCode::Up | KeyCode::Down | KeyCode::Backspace => true,
+        KeyCode::Esc
+        | KeyCode::Enter
+        | KeyCode::Up
+        | KeyCode::Down
+        | KeyCode::Backspace
+        | KeyCode::Home
+        | KeyCode::End => true,
         KeyCode::Char('p' | 'n' | 'u' | 'd') if modifiers.contains(KeyModifiers::CONTROL) => true,
-        _ => modifiers.difference(KeyModifiers::SHIFT).is_empty(),
+        KeyCode::Char(_) => modifiers.difference(KeyModifiers::SHIFT).is_empty(),
+        _ => false,
     }
 }

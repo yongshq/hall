@@ -61,7 +61,7 @@ Workspaces and session:
 | Quick switch | `prefix+a` |
 | Toggle sidebar | `prefix+b` |
 
-Quick switch works like a browser's tab search. `prefix+a` opens the goto picker already searching, with the pane you were in before this one highlighted: type to filter, Enter to go, Esc to close without changing anything. Press `prefix+a` again while it is open to go to the highlighted row, so `prefix+a` twice jumps to your last pane, and twice more jumps back. To put it on Cmd+Shift+A in Ghostty, send the prefix and `a` from your Ghostty config:
+Quick switch works like a browser's tab search. `prefix+a` opens the goto picker already searching, with the pane you were in before this one highlighted: type to filter, Enter to go, Esc to close without changing anything. Press `prefix+a` again while it is open to go to the highlighted row, so `prefix+a` twice jumps to your last pane, and twice more jumps back. The repeat needs a prefix the picker does not read itself, such as the default `ctrl+b`, `ctrl+a` or `f12`. A prefix the picker reads (`ctrl+p`, `ctrl+n`, `ctrl+u`, `ctrl+d`, or an unmodified key it uses such as a letter, Enter, Esc, an arrow, Backspace, Home or End) does its own job in the picker instead, so with one of those, bind `quick_switch` to a key of its own, for example `quick_switch = "ctrl+g"`. To put it on Cmd+Shift+A in Ghostty, send the prefix and `a` from your Ghostty config:
 
 ```
 keybind = cmd+shift+a=text:\x02a

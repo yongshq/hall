@@ -1028,6 +1028,20 @@ impl ClientShellState {
         })
     }
 
+    /// The own pane of the first reeve, in the tree's order, whose workspace is `workspace_id`:
+    /// the pane the reeve's row shows when picked. None when the tree is not drawn or the
+    /// workspace holds no reeve with a pane.
+    pub(super) fn reeve_pane_in_workspace(&self, workspace_id: &str) -> Option<String> {
+        self.current_reeve_tree()?
+            .items
+            .into_iter()
+            .find(|item| {
+                matches!(item.kind, ReeveTreeItemKind::Reeve { .. })
+                    && item.workspace_id.as_deref() == Some(workspace_id)
+            })?
+            .pane_id
+    }
+
     /// Enter in the walk: picks the selected item and leaves the walk. False when the tree is
     /// not drawn, so herdr's own pick runs.
     pub(super) fn pick_navigate_reeve_tree(&mut self, outcome: &mut ClientShellInput) -> bool {

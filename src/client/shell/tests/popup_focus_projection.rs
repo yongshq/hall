@@ -87,6 +87,7 @@ fn modal_paste_target_requires_a_focused_editable_client_field() {
         filter: None,
         expanded_workspaces: HashSet::new(),
         quick_switch: false,
+        quick_switch_start: None,
         prefix_pending: false,
     }));
     assert!(!state.modal_paste_target_active());

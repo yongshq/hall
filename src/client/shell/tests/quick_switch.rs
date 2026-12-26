@@ -398,3 +398,167 @@ fn goto_navigator_esc_still_leaves_the_search_first() {
     state.handle_input_bytes(b"\x1b");
     assert!(state.overlay.is_none());
 }
+
+fn focused_workspace_requests(outcome: &ClientShellInput) -> Vec<String> {
+    outcome
+        .actions
+        .iter()
+        .filter_map(|action| match action {
+            ClientShellAction::Endpoint { request, .. } => match &request.method {
+                crate::api::schema::Method::WorkspaceFocus(target) => {
+                    Some(target.workspace_id.clone())
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// The reeve tree's test layout (reeves ansel and bertil, plain workspace scratch) with the
+/// focus on `pane_id`, in workspace `workspace_id`, tab `tab_id`.
+fn focus_hall_dev(
+    state: &mut ClientShellState,
+    workspace_id: &str,
+    tab_id: &str,
+    pane_id: &str,
+    revision: u64,
+) {
+    let mut snapshot = super::reeve_tree::hall_dev_snapshot();
+    snapshot.revision = revision;
+    snapshot.focused_workspace_id = Some(workspace_id.into());
+    snapshot.focused_tab_id = Some(tab_id.into());
+    snapshot.focused_pane_id = Some(pane_id.into());
+    for workspace in &mut snapshot.workspaces {
+        workspace.focused = workspace.workspace_id == workspace_id;
+        if workspace.focused {
+            workspace.active_tab_id = tab_id.into();
+        }
+    }
+    for tab in &mut snapshot.tabs {
+        tab.focused = tab.tab_id == tab_id;
+    }
+    for pane in &mut snapshot.panes {
+        pane.focused = pane.pane_id == pane_id;
+    }
+    state.set_snapshot(Box::new(snapshot));
+}
+
+/// The reeve ansel's hand ansel-fix had the focus, then the reeve bertil's pane took it, so
+/// ansel's workspace was last showing the hand's tab.
+fn state_from_ansel_s_hand_to_bertil() -> ClientShellState {
+    let mut state = super::reeve_tree::reeve_state(super::reeve_tree::listing());
+    focus_hall_dev(&mut state, "ws_a", "ws_a_t1", "p_a1", 2);
+    focus_hall_dev(&mut state, "ws_b", "ws_b_t0", "p_b0", 3);
+    state
+}
+
+#[test]
+fn quick_switch_search_enter_on_a_reeve_shows_the_reeve_s_own_pane() {
+    let mut state = state_from_ansel_s_hand_to_bertil();
+    press_quick_switch(&mut state);
+    state.handle_input_bytes(b"ansel");
+    assert_eq!(
+        highlighted(&state),
+        ClientNavigatorTarget::Workspace {
+            endpoint_id: state.active_endpoint_id.clone(),
+            workspace_id: "ws_a".into(),
+        }
+    );
+    let enter = state.handle_input_bytes(b"\r");
+    assert_eq!(focused_pane_requests(&enter), vec!["p_a0".to_owned()]);
+    assert!(focused_workspace_requests(&enter).is_empty());
+    assert!(state.overlay.is_none());
+}
+
+#[test]
+fn quick_switch_again_on_a_reeve_shows_the_reeve_s_own_pane() {
+    let mut state = state_from_ansel_s_hand_to_bertil();
+    press_quick_switch(&mut state);
+    state.handle_input_bytes(b"ansel");
+    let again = press_quick_switch(&mut state);
+    assert_eq!(focused_pane_requests(&again), vec!["p_a0".to_owned()]);
+    assert!(state.overlay.is_none());
+}
+
+#[test]
+fn goto_search_enter_on_a_reeve_shows_the_reeve_s_own_pane() {
+    let mut state = state_from_ansel_s_hand_to_bertil();
+    state.handle_input_bytes(b"\x02");
+    state.handle_input_bytes(b"g");
+    state.handle_input_bytes(b"/");
+    state.handle_input_bytes(b"ansel");
+    let enter = state.handle_input_bytes(b"\r");
+    assert_eq!(focused_pane_requests(&enter), vec!["p_a0".to_owned()]);
+    assert!(state.overlay.is_none());
+}
+
+#[test]
+fn search_enter_on_a_workspace_with_no_reeve_focuses_the_workspace() {
+    let mut state = state_from_ansel_s_hand_to_bertil();
+    press_quick_switch(&mut state);
+    state.handle_input_bytes(b"scratch");
+    let enter = state.handle_input_bytes(b"\r");
+    assert_eq!(focused_workspace_requests(&enter), vec!["ws_p".to_owned()]);
+    assert!(focused_pane_requests(&enter).is_empty());
+}
+
+#[test]
+fn quick_switch_search_emptied_by_backspace_highlights_the_previous_pane_again() {
+    let mut state = state_back_from_pane_2();
+    press_quick_switch(&mut state);
+    state.handle_input_bytes(b"x");
+    assert_eq!(navigator_of(&state).selected, None);
+    state.handle_input_bytes(b"\x7f");
+    assert!(navigator_of(&state).query.is_empty());
+    assert_eq!(highlighted(&state), pane(&state, "pane_2"));
+    let again = press_quick_switch(&mut state);
+    assert_eq!(focused_pane_requests(&again), vec!["pane_2".to_owned()]);
+}
+
+#[test]
+fn quick_switch_search_emptied_by_ctrl_u_highlights_the_previous_pane_again() {
+    let mut state = state_back_from_pane_2();
+    press_quick_switch(&mut state);
+    state.handle_input_bytes(b"bra");
+    state.handle_input_bytes(&[0x15]);
+    assert!(navigator_of(&state).query.is_empty());
+    assert_eq!(highlighted(&state), pane(&state, "pane_2"));
+    let enter = state.handle_input_bytes(b"\r");
+    assert_eq!(focused_pane_requests(&enter), vec!["pane_2".to_owned()]);
+}
+
+#[test]
+fn quick_switch_search_left_non_empty_keeps_the_first_match() {
+    let mut state = state_back_from_pane_2();
+    press_quick_switch(&mut state);
+    state.handle_input_bytes(b"branx");
+    state.handle_input_bytes(b"\x7f");
+    assert_eq!(navigator_of(&state).query, "bran");
+    assert_eq!(navigator_of(&state).selected, None);
+    assert_eq!(
+        highlighted(&state),
+        ClientNavigatorTarget::Workspace {
+            endpoint_id: state.active_endpoint_id.clone(),
+            workspace_id: "ws_2".into(),
+        }
+    );
+}
+
+#[test]
+fn quick_switch_with_an_unmodified_prefix_the_navigator_ignores_takes_its_key_again() {
+    let mut state = state_with_keys(
+        r#"
+[keys]
+prefix = "f12"
+"#,
+    );
+    state.handle_input_bytes(b"\x1b[24~");
+    state.handle_input_bytes(b"a");
+    assert!(navigator_of(&state).quick_switch);
+    state.handle_input_bytes(b"\x1b[24~");
+    assert!(navigator_of(&state).prefix_pending);
+    let again = state.handle_input_bytes(b"a");
+    assert_eq!(focused_pane_requests(&again), vec!["pane_2".to_owned()]);
+    assert!(state.overlay.is_none());
+}
