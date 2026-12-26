@@ -220,6 +220,8 @@ mod keybindings_settings;
 mod mobile;
 mod mouse_selection;
 mod popup_focus_projection;
+// hall: quick_switch.
+mod quick_switch;
 mod reeve_alerts;
 mod reeve_tree;
 mod startup_overlays;

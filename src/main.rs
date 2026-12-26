@@ -151,6 +151,7 @@ const DEFAULT_CONFIG: &str = r##"# hall configuration
 # open_notification_target = "prefix+o"
 # workspace_picker = "prefix+w"
 # goto = "prefix+g"
+# quick_switch = "prefix+a" # goto opened searching, last pane highlighted; press again to open the highlighted row
 # new_workspace = "prefix+shift+n"
 # new_worktree = "prefix+shift+g"
 # open_worktree = ""    # optional, unset by default

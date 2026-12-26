@@ -58,7 +58,14 @@ Workspaces and session:
 | Rename workspace | `prefix+shift+w` |
 | Close workspace | `prefix+shift+d` |
 | Goto picker | `prefix+g` |
+| Quick switch | `prefix+a` |
 | Toggle sidebar | `prefix+b` |
+
+Quick switch works like a browser's tab search. `prefix+a` opens the goto picker already searching, with the pane you were in before this one highlighted: type to filter, Enter to go, Esc to close without changing anything. Press `prefix+a` again while it is open to go to the highlighted row, so `prefix+a` twice jumps to your last pane, and twice more jumps back. To put it on Cmd+Shift+A in Ghostty, send the prefix and `a` from your Ghostty config:
+
+```
+keybind = cmd+shift+a=text:\x02a
+```
 
 The full keymap and the binding syntax live in the [keybinding reference](/docs/configuration/#keybindings).
 

@@ -210,6 +210,8 @@ impl ClientShellState {
             scroll: 0,
             filter: None,
             expanded_workspaces,
+            quick_switch: false,
+            prefix_pending: false,
         };
         let rows =
             render::client_navigator_rows(&self.endpoints, &self.active_endpoint_id, &navigator);
@@ -218,6 +220,72 @@ impl ClientShellState {
             .find(|row| row.current)
             .map(|row| row.target.clone());
         self.overlay = Some(ClientShellOverlay::Navigator(navigator));
+    }
+
+    // hall: quick_switch opens the navigator already searching, with the pane focused
+    // before this one highlighted, so the key and enter jump back, like a browser's tab
+    // search. With no such pane, or one that is gone, the focused pane stays highlighted.
+    pub(super) fn open_quick_switch_overlay(&mut self) {
+        self.open_navigator_overlay();
+        let previous = self
+            .previous_pane_id
+            .clone()
+            .map(|pane_id| ClientNavigatorTarget::Pane {
+                endpoint_id: self.active_endpoint_id.clone(),
+                pane_id,
+            });
+        let Some(ClientShellOverlay::Navigator(navigator)) = self.overlay.as_mut() else {
+            return;
+        };
+        navigator.search_focused = true;
+        navigator.quick_switch = true;
+        if let Some(previous) = previous {
+            let rows =
+                render::client_navigator_rows(&self.endpoints, &self.active_endpoint_id, navigator);
+            if rows.iter().any(|row| row.target == previous) {
+                navigator.selected = Some(previous);
+            }
+        }
+    }
+
+    // hall: quick_switch pressed while the navigator is open, as the prefix and then its
+    // key or as a direct binding. Takes the prefix and the key after it either way.
+    fn route_navigator_quick_switch_key(
+        &mut self,
+        key: &crate::input::TerminalKey,
+        outcome: &mut ClientShellInput,
+    ) -> bool {
+        use crate::input::{KeybindAction, KeybindMatch};
+
+        let Some(ClientShellOverlay::Navigator(navigator)) = self.overlay.as_mut() else {
+            return false;
+        };
+        if navigator.prefix_pending {
+            if matches!(key.code, KeyCode::Modifier(_)) {
+                return true;
+            }
+            navigator.prefix_pending = false;
+            if matches!(
+                crate::input::resolve_prefix_binding(&self.config.keybinds.keybinds, key),
+                Some(KeybindMatch::Action(KeybindAction::QuickSwitch))
+            ) {
+                self.accept_navigator_selection(outcome);
+            }
+            outcome.repaint = true;
+            return true;
+        }
+        if crate::config::terminal_key_matches_combo(key, self.config.keybinds.prefix) {
+            navigator.prefix_pending = true;
+            return true;
+        }
+        if matches!(
+            crate::input::resolve_direct_binding(&self.config.keybinds.keybinds, key),
+            Some(KeybindMatch::Action(KeybindAction::QuickSwitch))
+        ) {
+            self.accept_navigator_selection(outcome);
+            return true;
+        }
+        false
     }
 
     pub(super) fn move_navigator_selection(&mut self, delta: isize) {
@@ -632,6 +700,9 @@ impl ClientShellState {
             return;
         }
         if matches!(self.overlay, Some(ClientShellOverlay::Navigator(_))) {
+            if self.route_navigator_quick_switch_key(key, outcome) {
+                return;
+            }
             let (code, modifiers) = crate::config::normalize_key_combo((key.code, key.modifiers));
             let search_focused = matches!(
                 self.overlay,
@@ -640,8 +711,16 @@ impl ClientShellState {
                     ..
                 }))
             );
+            // hall: esc closes a quick switch at once, changing nothing.
+            let quick_switch = matches!(
+                self.overlay,
+                Some(ClientShellOverlay::Navigator(ClientNavigatorOverlay {
+                    quick_switch: true,
+                    ..
+                }))
+            );
             if code == KeyCode::Esc {
-                if search_focused {
+                if search_focused && !quick_switch {
                     if let Some(ClientShellOverlay::Navigator(navigator)) = self.overlay.as_mut() {
                         navigator.search_focused = false;
                     }

@@ -212,3 +212,19 @@ Hall is a modified version of herdr v0.9.0 (commit b99002ac99b09e00b4ca692436cb1
 | `src/client/shell/overlay_input.rs` | Esc on the close confirm, and dismissing the release notes with nothing focused, start the reeve tree walk at the focus as they enter navigate mode, so a key left from an earlier walk, whose row may be gone, never becomes the selection. |
 | `src/client/shell/mobile.rs` | Opening navigate mode from the mobile switch starts the reeve tree walk at the focus too. |
 | `src/client/shell/state.rs` | Resuming the mobile switcher into navigate mode starts the reeve tree walk at the focus too. |
+
+## Quick switch (2026-12-26)
+
+| File | Change |
+|---|---|
+| `src/config/model.rs` | `keys.quick_switch`, default `prefix+a`. |
+| `src/config/keybinds.rs` | `quick_switch` in the resolved keybinds; a test of its default. |
+| `src/input/keybindings.rs` | The `QuickSwitch` action, resolved from `keys.quick_switch`. |
+| `src/input/keybind_help.rs` | The keybind help lists quick switch. |
+| `src/main.rs` | The default config text lists `quick_switch`. |
+| `src/client/shell/actions.rs` | `QuickSwitch` opens the quick switch. |
+| `src/client/shell/state.rs` | The navigator overlay knows it was opened by quick switch, and when the prefix has just arrived. |
+| `src/client/shell/overlay_input.rs` | Quick switch opens the goto navigator already searching, with the previously focused pane highlighted, or the focused pane when there is none or it is gone. In the navigator, quick switch's key (the prefix and then its key, or a direct binding) opens the highlighted row, so pressing it twice jumps to the last pane and back; the prefix and any other key are dropped. Esc closes a quick switch at once, even while searching. |
+| `src/client/shell/tests/mod.rs`, `src/client/shell/tests/popup_focus_projection.rs` | The `quick_switch` test module; the navigator's new fields. |
+| `docs/next/website/src/data/config-reference.json` | `keys.quick_switch`. |
+| `docs/next/website/src/content/docs/keyboard.mdx` | Quick switch, and how to send it from Cmd+Shift+A in Ghostty. |

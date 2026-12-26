@@ -542,6 +542,12 @@
           "description": "Open the session navigator."
         },
         {
+          "key": "keys.quick_switch",
+          "type": "keybinding",
+          "default": "\"prefix+a\"",
+          "description": "Open the session navigator already searching, with the previously focused pane highlighted. Pressed again while it is open, opens the highlighted row."
+        },
+        {
           "key": "keys.navigate_workspace_up",
           "type": "keybinding",
           "default": "\"up\"",
