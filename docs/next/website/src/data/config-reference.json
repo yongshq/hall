@@ -544,8 +544,8 @@
         {
           "key": "keys.quick_switch",
           "type": "keybinding",
-          "default": "\"prefix+a\"",
-          "description": "Open the session navigator already searching, with the previously focused pane highlighted. Pressed again while it is open, opens the highlighted row."
+          "default": "[\"prefix+a\", \"cmd+shift+a\", \"ctrl+shift+a\"]",
+          "description": "Open the session navigator already searching, with the previously focused pane highlighted. Pressed again while it is open, opens the highlighted row. cmd+shift+a and ctrl+shift+a work in terminals with the kitty keyboard protocol."
         },
         {
           "key": "keys.navigate_workspace_up",

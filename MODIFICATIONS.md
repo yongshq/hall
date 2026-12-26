@@ -229,3 +229,14 @@ Hall is a modified version of herdr v0.9.0 (commit b99002ac99b09e00b4ca692436cb1
 | `src/client/shell/tests/mod.rs`, `src/client/shell/tests/popup_focus_projection.rs` | The `quick_switch` test module; the navigator's new fields. |
 | `docs/next/website/src/data/config-reference.json` | `keys.quick_switch`. |
 | `docs/next/website/src/content/docs/keyboard.mdx` | Quick switch, and how to send it from Cmd+Shift+A in Ghostty, with the bytes for a changed prefix or key; pressing it again needs a prefix the picker does not read. |
+
+## Quick switch on Cmd+Shift+A and Ctrl+Shift+A (2026-12-26)
+
+| File | Change |
+|---|---|
+| `src/config/model.rs` | `keys.quick_switch` defaults to `["prefix+a", "cmd+shift+a", "ctrl+shift+a"]`. |
+| `src/config/keybinds.rs` | The default test lists the three keys. |
+| `src/client/shell/input.rs` | In navigate mode (the reeve tree), a direct `quick_switch` key opens the quick switch, as it does from a pane. |
+| `src/main.rs` | The default config text lists the three keys and what the direct ones need. |
+| `docs/next/website/src/data/config-reference.json` | `keys.quick_switch`'s new default. |
+| `docs/next/website/src/content/docs/keyboard.mdx` | Quick switch on `cmd+shift+a` and `ctrl+shift+a` in hall itself, which terminals send them (the kitty keyboard protocol) and which do not, Ghostty on Linux's own `ctrl+shift+a`; the Ghostty `text:` recipe is gone. |

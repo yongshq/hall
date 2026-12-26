@@ -562,3 +562,143 @@ prefix = "f12"
     assert_eq!(focused_pane_requests(&again), vec!["pane_2".to_owned()]);
     assert!(state.overlay.is_none());
 }
+
+// hall: the direct keys, cmd+shift+a and ctrl+shift+a, as the terminal sends them in the
+// kitty keyboard mode hall pushes (disambiguate, event types, alternate keys), decoded by
+// the same raw input parser the client reads stdin with.
+const CTRL_SHIFT_A: &[&[u8]] = &[
+    b"\x1b[97;6u",    // ctrl+shift+a, no alternate key
+    b"\x1b[97:65;6u", // with the shifted alternate, as Ghostty and kitty send it
+    b"\x1b[65;6u",    // the shifted letter as the key itself
+    b"\x1b[97;6:1u",  // with an explicit press event type
+    b"\x1b[27;6;97~", // xterm modifyOtherKeys
+];
+const CMD_SHIFT_A: &[&[u8]] = &[
+    b"\x1b[97;10u",
+    b"\x1b[97:65;10u",
+    b"\x1b[65;10u",
+    b"\x1b[97;10:1u",
+];
+
+fn pane_key_requests(outcome: &ClientShellInput) -> usize {
+    outcome
+        .requests
+        .iter()
+        .filter(|request| matches!(request, ClientMessage::ClientShellPaneInput { .. }))
+        .count()
+}
+
+#[test]
+fn ctrl_shift_a_and_cmd_shift_a_open_the_quick_switch_before_the_pane() {
+    for bytes in CTRL_SHIFT_A.iter().chain(CMD_SHIFT_A) {
+        let mut state = state_back_from_pane_2();
+        let open = state.handle_input_bytes(bytes);
+        assert_eq!(pane_key_requests(&open), 0, "{bytes:?} reached the pane");
+        assert!(open.actions.is_empty(), "{bytes:?}");
+        let navigator = navigator_of(&state);
+        assert!(navigator.quick_switch, "{bytes:?}");
+        assert!(navigator.search_focused, "{bytes:?}");
+        assert_eq!(highlighted(&state), pane(&state, "pane_2"), "{bytes:?}");
+    }
+}
+
+#[test]
+fn ctrl_shift_a_and_cmd_shift_a_again_open_the_highlighted_pane() {
+    for bytes in CTRL_SHIFT_A.iter().chain(CMD_SHIFT_A) {
+        let mut state = state_back_from_pane_2();
+        state.handle_input_bytes(bytes);
+        assert!(navigator_of(&state).quick_switch, "{bytes:?}");
+        let again = state.handle_input_bytes(bytes);
+        assert_eq!(
+            focused_pane_requests(&again),
+            vec!["pane_2".to_owned()],
+            "{bytes:?}"
+        );
+        assert_eq!(pane_key_requests(&again), 0, "{bytes:?}");
+        assert!(state.overlay.is_none(), "{bytes:?}");
+
+        // Focus moved to pane_2; the key twice more goes back to pane_1.
+        state.set_snapshot(Box::new(two_workspace_snapshot("pane_2", 3)));
+        state.handle_input_bytes(bytes);
+        assert_eq!(highlighted(&state), pane(&state, "pane_1"), "{bytes:?}");
+        let back = state.handle_input_bytes(bytes);
+        assert_eq!(
+            focused_pane_requests(&back),
+            vec!["pane_1".to_owned()],
+            "{bytes:?}"
+        );
+    }
+}
+
+#[test]
+fn ctrl_shift_a_after_a_search_opens_the_row_it_highlighted() {
+    let mut state = state_back_from_pane_2();
+    state.handle_input_bytes(b"\x1b[97:65;6u");
+    state.handle_input_bytes(b"bran-pane");
+    assert_eq!(navigator_of(&state).query, "bran-pane");
+    let again = state.handle_input_bytes(b"\x1b[97:65;6u");
+    assert_eq!(focused_pane_requests(&again), vec!["pane_2".to_owned()]);
+    assert!(state.overlay.is_none());
+}
+
+#[test]
+fn ctrl_shift_a_release_and_repeat_do_not_switch_again() {
+    let mut state = state_back_from_pane_2();
+    state.handle_input_bytes(b"\x1b[97:65;6u");
+    let release = state.handle_input_bytes(b"\x1b[97:65;6:3u");
+    assert!(release.actions.is_empty());
+    assert_eq!(pane_key_requests(&release), 0);
+    assert!(navigator_of(&state).quick_switch);
+}
+
+#[test]
+fn plain_ctrl_a_still_goes_to_the_pane() {
+    // Legacy ctrl+a, the only form a terminal without the enhanced key mode sends for
+    // ctrl+a or ctrl+shift+a, and its kitty form.
+    for bytes in [&b"\x01"[..], b"\x1b[97;5u"] {
+        let mut state = state_back_from_pane_2();
+        let typed = state.handle_input_bytes(bytes);
+        assert_eq!(pane_key_requests(&typed), 1, "{bytes:?}");
+        assert!(state.overlay.is_none(), "{bytes:?}");
+        assert_eq!(state.mode, ClientShellMode::Terminal, "{bytes:?}");
+    }
+}
+
+#[test]
+fn ctrl_shift_a_opens_the_quick_switch_from_the_reeve_tree() {
+    let mut state = state_back_from_pane_2();
+    state.handle_input_bytes(b"\x02");
+    state.handle_input_bytes(b"w");
+    assert_eq!(state.mode, ClientShellMode::Navigate);
+    let open = state.handle_input_bytes(b"\x1b[97:65;10u");
+    assert_eq!(pane_key_requests(&open), 0);
+    assert_eq!(state.mode, ClientShellMode::Terminal);
+    assert!(navigator_of(&state).quick_switch);
+    assert_eq!(highlighted(&state), pane(&state, "pane_2"));
+}
+
+#[test]
+fn a_user_binding_on_ctrl_shift_a_keeps_it_and_quick_switch_keeps_its_other_keys() {
+    let state = state_with_keys(
+        r#"
+[keys]
+new_tab = "ctrl+shift+a"
+"#,
+    );
+    let keybinds = &state.config.keybinds.keybinds;
+    let ctrl_shift_a = (
+        KeyCode::Char('a'),
+        KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+    );
+    let quick_switch: Vec<_> = keybinds
+        .quick_switch
+        .bindings
+        .iter()
+        .map(|binding| binding.trigger.combo())
+        .collect();
+    assert_eq!(quick_switch.len(), 2);
+    assert!(!quick_switch.contains(&ctrl_shift_a));
+    let new_tab = &keybinds.new_tab.bindings[0].trigger;
+    assert!(new_tab.is_direct());
+    assert_eq!(new_tab.combo(), ctrl_shift_a);
+}

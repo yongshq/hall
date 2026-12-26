@@ -689,6 +689,23 @@ impl ClientShellState {
             return;
         }
 
+        // hall: a direct quick_switch key (cmd+shift+a, ctrl+shift+a) opens the quick
+        // switch from the reeve tree too, as it does from a pane.
+        if self
+            .config
+            .keybinds
+            .keybinds
+            .quick_switch
+            .matches_direct_key(key)
+        {
+            self.record_navigate_binding(
+                KeybindMatch::Action(KeybindAction::QuickSwitch),
+                false,
+                outcome,
+            );
+            return;
+        }
+
         let (code, modifiers) = crate::config::normalize_key_combo((key.code, key.modifiers));
         if modifiers.is_empty() {
             match code {

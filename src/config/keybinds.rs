@@ -1606,14 +1606,21 @@ next_tab = "prefix+n"
     }
 
     #[test]
-    fn quick_switch_defaults_to_prefix_a() {
+    fn quick_switch_defaults_to_prefix_a_cmd_shift_a_and_ctrl_shift_a() {
         let kb = Config::default().keybinds();
         assert_eq!(
             binding_triggers(&kb.quick_switch),
-            vec![BindingTrigger::Prefix((
-                KeyCode::Char('a'),
-                KeyModifiers::empty()
-            ))]
+            vec![
+                BindingTrigger::Prefix((KeyCode::Char('a'), KeyModifiers::empty())),
+                BindingTrigger::Direct((
+                    KeyCode::Char('a'),
+                    KeyModifiers::SUPER | KeyModifiers::SHIFT
+                )),
+                BindingTrigger::Direct((
+                    KeyCode::Char('a'),
+                    KeyModifiers::CONTROL | KeyModifiers::SHIFT
+                )),
+            ]
         );
     }
 

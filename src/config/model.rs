@@ -1129,8 +1129,14 @@ impl Default for KeysConfig {
             close_workspace: BindingConfig::one("prefix+shift+d"),
             workspace_picker: BindingConfig::one("prefix+w"),
             goto: BindingConfig::one("prefix+g"),
-            // hall: the quick switch, browser tab search style.
-            quick_switch: BindingConfig::one("prefix+a"),
+            // hall: the quick switch, browser tab search style: the prefix and `a`, and
+            // Cmd+Shift+A and Ctrl+Shift+A directly, which a terminal sends only in the
+            // enhanced key mode hall turns on, so plain ctrl+a still reaches the pane.
+            quick_switch: BindingConfig::Many(vec![
+                "prefix+a".into(),
+                "cmd+shift+a".into(),
+                "ctrl+shift+a".into(),
+            ]),
             navigate_workspace_up: BindingConfig::one("up"),
             navigate_workspace_down: BindingConfig::one("down"),
             navigate_pane_left: BindingConfig::one("h"),
