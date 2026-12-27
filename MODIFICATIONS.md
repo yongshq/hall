@@ -304,11 +304,11 @@ The Changes view becomes a panel on the right edge, full height beside the panes
 | `src/client/shell/actions.rs` | `Changes` shows the panel and gives it the keys, or hides it when it has them. |
 | `src/client/shell/input.rs` | While the panel has the keys, they go to it (all but the prefix), and text and pastes do not reach a pane; a prefix command other than the changes key gives the panes the keys back first; the direct changes key works from navigate mode; a panel shown at start scans at the first input; no clipboard image goes to a pane under the preview. |
 | `src/client/shell/composition.rs` | Draws the panel, and its preview over the panes while it has the keys, with no pane cursor; its geometry goes to the hit map; where it no longer fits, the panes have the keys again. |
-| `src/client/shell/mouse.rs` | The mouse goes to the panel and its preview first: a click on a file selects it and gives the panel the keys, a click elsewhere gives them back. |
+| `src/client/shell/mouse.rs` | The mouse goes to the panel and its preview first: a click on a file selects it and gives the panel the keys, a click on the preview gives it the keys, a click elsewhere gives them back; a drag or a release goes to the panel only when its press did, so a selection or a pane's own drag released over the panel ends as before. |
 | `src/client/shell/graphics.rs` | Pane images are hidden under the preview. |
 | `src/client/shell/input_source.rs` | The panel asks for ASCII input while it has the keys. |
 | `src/client/shell/overlays.rs` | Passes the panel's drawing on; no overlay for the Changes view. |
 | `src/client/shell/render.rs` | Passes the panel's drawing on to the composition. |
 | `src/input/keybind_help.rs` | The help names the Changes panel. |
 | `docs/next/website/src/data/config-reference.json` | `keys.changes`' new default; `ui.changes_width`. |
-| `docs/next/website/src/content/docs/keyboard.mdx` | The Changes panel: its keys, focus, preview and width. |
+| `docs/next/website/src/content/docs/keyboard.mdx` | The Changes panel: its keys, focus, preview and width; what a click on the panel, the preview or elsewhere does, and that a drag released over the panel is the panel's only when it began there. |

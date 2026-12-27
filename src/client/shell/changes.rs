@@ -56,6 +56,9 @@ pub(crate) struct ClientChangesPanel {
     pub(crate) note: Option<String>,
     /// The selected diff's rows at the width last drawn, built again when either changes.
     pub(crate) diff_layout: std::cell::RefCell<Option<super::render::DiffLayout>>,
+    /// The last mouse press landed on the panel or its preview, so its drags and release are
+    /// the panel's too; those of a press elsewhere (a selection, a pane's own mouse) are not.
+    pub(crate) mouse_press: bool,
 }
 
 impl ClientChangesPanel {
@@ -580,7 +583,7 @@ impl ClientShellState {
             return;
         }
         let preview = self.changes.focus == ChangesFocus::Preview;
-        let (code, modifiers) = crate::config::normalize_key_combo((key.code, key.modifiers));
+        let (code, modifiers) = panel_key(key);
         let control = modifiers.contains(KeyModifiers::CONTROL);
         let far = isize::MAX / 2;
         match code {
@@ -653,7 +656,9 @@ impl ClientShellState {
     /// The mouse over the panel, or over the preview while it shows. A click on a file selects
     /// it and gives the panel the keys; a click on the preview gives it the keys; the wheel moves
     /// through the files or scrolls the diff. A click elsewhere while the panel has the keys
-    /// gives them back and goes on to what it clicked. True when the panel took the event.
+    /// gives them back and goes on to what it clicked. A drag or a release is the panel's only
+    /// when its press was, so a selection or a pane's own drag ends over the panel as it would
+    /// anywhere. True when the panel took the event.
     pub(super) fn route_changes_mouse(
         &mut self,
         mouse: MouseEvent,
@@ -679,7 +684,11 @@ impl ClientShellState {
                 }
                 true
             }
-            MouseEventKind::Down(MouseButton::Left) => {
+            MouseEventKind::Down(button) => {
+                self.changes.mouse_press = in_panel || in_preview;
+                if button != MouseButton::Left {
+                    return self.changes.mouse_press;
+                }
                 if in_panel {
                     let row = self
                         .hits
@@ -705,7 +714,36 @@ impl ClientShellState {
                     false
                 }
             }
+            MouseEventKind::Drag(_) | MouseEventKind::Up(_) => {
+                let owned = self.changes.mouse_press;
+                if matches!(mouse.kind, MouseEventKind::Up(_)) {
+                    self.changes.mouse_press = false;
+                }
+                owned
+            }
             _ => in_panel || in_preview,
         }
+    }
+}
+
+/// A key as the panel matches it: shift on a letter is folded into the letter, so shift+g is
+/// `G` whether the terminal sends `G` or, with the kitty protocol's report-all-keys, `g` with
+/// shift.
+fn panel_key(key: &crate::input::TerminalKey) -> (KeyCode, crossterm::event::KeyModifiers) {
+    use crossterm::event::KeyModifiers;
+
+    let (code, mut modifiers) = crate::config::normalize_key_combo((key.code, key.modifiers));
+    match code {
+        KeyCode::Char(letter) if letter.is_ascii_alphabetic() => {
+            let shifted = modifiers.contains(KeyModifiers::SHIFT) || letter.is_ascii_uppercase();
+            modifiers.remove(KeyModifiers::SHIFT);
+            let letter = if shifted {
+                letter.to_ascii_uppercase()
+            } else {
+                letter
+            };
+            (KeyCode::Char(letter), modifiers)
+        }
+        _ => (code, modifiers),
     }
 }

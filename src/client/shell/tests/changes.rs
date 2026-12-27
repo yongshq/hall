@@ -753,7 +753,7 @@ fn the_panel_takes_the_right_edge_and_narrows_or_leaves_where_the_panes_need_roo
 }
 
 #[test]
-fn the_mouse_picks_a_file_and_a_click_on_the_panes_gives_them_the_keys() {
+fn the_mouse_picks_a_file_the_preview_takes_a_click_and_the_sidebar_gives_the_keys_back() {
     let mut state = opened();
     press(&mut state, b"\x1b");
     frame_at(&mut state, WIDE);
@@ -785,16 +785,50 @@ fn the_mouse_picks_a_file_and_a_click_on_the_panes_gives_them_the_keys() {
         "a click that focuses reads git again"
     );
     frame_at(&mut state, WIDE);
-    // A click on the preview gives it the keys.
+    // While the panel has the keys, the preview covers every pane, so a click there is on the
+    // preview: it gives the preview the keys, and no pane hears of it.
     let preview = state.hits.changes_preview;
-    state.handle_raw_events(vec![mouse(
-        MouseEventKind::Down(MouseButton::Left),
-        (preview.x + 3, preview.y + 3),
-    )]);
+    for pane in &state.hits.panes {
+        let rect = pane.rect;
+        assert!(
+            rect.x >= preview.x
+                && rect.y >= preview.y
+                && rect.right() <= preview.right()
+                && rect.bottom() <= preview.bottom(),
+            "{rect:?} under {preview:?}"
+        );
+    }
+    let on_preview = state.handle_raw_events(vec![
+        mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            (preview.x + 3, preview.y + 3),
+        ),
+        mouse(
+            MouseEventKind::Up(MouseButton::Left),
+            (preview.x + 3, preview.y + 3),
+        ),
+    ]);
     assert_eq!(changes_of(&state).focus, ChangesFocus::Preview);
-    // A click on the left sidebar gives the panes the keys and goes on to the sidebar.
+    assert!(on_preview.requests.is_empty());
+    assert!(pane_focuses(&on_preview).is_empty());
+    assert!(pane_inputs(&press(&mut state, b"x")).is_empty());
+    // A click on the left sidebar gives the panes the keys and goes on to the sidebar; the
+    // preview closes and the panel stays.
     state.handle_raw_events(vec![mouse(MouseEventKind::Down(MouseButton::Left), (2, 3))]);
     assert_eq!(changes_of(&state).focus, ChangesFocus::Off);
+    assert!(changes_of(&state).visible);
+    assert!(!pane_inputs(&press(&mut state, b"x")).is_empty());
+    frame_at(&mut state, WIDE);
+    assert!(state.hits.changes_preview.is_empty());
+
+    // Without the keys, the panel shows no preview, so a click on a pane is the pane's.
+    let pane = state.hits.panes[0].clone();
+    let on_pane = state.handle_raw_events(vec![mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        (pane.inner_rect.x, pane.inner_rect.y),
+    )]);
+    assert_eq!(changes_of(&state).focus, ChangesFocus::Off);
+    assert!(state.selection.is_some(), "{:?}", on_pane.actions);
 }
 
 #[test]
@@ -1391,4 +1425,187 @@ fn an_older_server_without_the_pane_list_scans_the_snapshot_s_folders() {
         "{:?}",
         changes_of(&state).note
     );
+}
+
+#[test]
+fn shift_g_is_g_however_the_terminal_sends_it() {
+    // Legacy `G`, the kitty protocol's report-all-keys `g` with shift and the shifted key as
+    // the alternate, and with shift alone: each goes to the last file, never the first.
+    for bytes in [
+        b"G".as_slice(),
+        b"\x1b[103:71;2u".as_slice(),
+        b"\x1b[103;2u".as_slice(),
+    ] {
+        let mut state = opened();
+        press(&mut state, b"j");
+        let last = press(&mut state, bytes);
+        assert!(pane_inputs(&last).is_empty(), "{bytes:?}");
+        assert_eq!(
+            (
+                changes_of(&state).selected_set,
+                changes_of(&state).selected_file
+            ),
+            (1, 1),
+            "{bytes:?}"
+        );
+        // And in the preview, to the bottom of the diff.
+        let mut state = diff_focused((0..80).map(|n| format!("line {n}")).collect());
+        frame_at(&mut state, WIDE);
+        let max = state.hits.changes_diff_max_scroll;
+        assert!(max > 0);
+        press(&mut state, bytes);
+        assert_eq!(changes_of(&state).diff_scroll, max, "{bytes:?}");
+    }
+    // The other letters fold shift the same way: shift+j, shift+n and shift+r are not j, n
+    // or r, as legacy `J`, `N` and `R` are not.
+    for (shifted, legacy) in [
+        (b"\x1b[106:74;2u".as_slice(), b"J".as_slice()),
+        (b"\x1b[110:78;2u".as_slice(), b"N".as_slice()),
+        (b"\x1b[114;2u".as_slice(), b"R".as_slice()),
+    ] {
+        for bytes in [shifted, legacy] {
+            let mut state = opened();
+            let outcome = press(&mut state, bytes);
+            assert_eq!(changes_of(&state).selected_file, 0, "{bytes:?}");
+            assert!(scans(&outcome.actions).is_empty(), "{bytes:?}");
+            assert_eq!(changes_of(&state).focus, ChangesFocus::List, "{bytes:?}");
+        }
+    }
+}
+
+fn mouse_at(kind: MouseEventKind, (column, row): (u16, u16)) -> RawInputEvent {
+    RawInputEvent::Mouse(crossterm::event::MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers: KeyModifiers::empty(),
+    })
+}
+
+/// A point inside the panel, below its file rows.
+fn in_panel(state: &ClientShellState) -> (u16, u16) {
+    let panel = state.hits.changes_panel;
+    assert!(!panel.is_empty());
+    (panel.x + panel.width / 2, panel.bottom() - 2)
+}
+
+#[test]
+fn a_selection_released_over_the_panel_finishes_and_copies() {
+    let mut state = opened();
+    press(&mut state, b"\x1b");
+    frame_at(&mut state, WIDE);
+    let pane = state.hits.panes[0].clone();
+    let start = (pane.inner_rect.x, pane.inner_rect.y);
+    state.handle_raw_events(vec![mouse_at(
+        MouseEventKind::Down(MouseButton::Left),
+        start,
+    )]);
+    assert!(state.selection.is_some());
+    let drag = state.handle_raw_events(vec![
+        mouse_at(
+            MouseEventKind::Drag(MouseButton::Left),
+            (start.0 + 2, start.1),
+        ),
+        mouse_at(MouseEventKind::Drag(MouseButton::Left), in_panel(&state)),
+    ]);
+    assert!(drag.repaint);
+    assert!(state
+        .selection
+        .as_ref()
+        .is_some_and(crate::selection::Selection::is_visible));
+    let release = state.handle_raw_events(vec![mouse_at(
+        MouseEventKind::Up(MouseButton::Left),
+        in_panel(&state),
+    )]);
+    assert!(
+        state.selection.is_none(),
+        "the release finishes the selection"
+    );
+    assert!(
+        release.actions.iter().any(|action| matches!(
+            action,
+            ClientShellAction::Endpoint { request, .. }
+                if matches!(&request.method, crate::api::schema::Method::PaneSelectionRead(params)
+                    if params.pane_id == pane.pane_id)
+        )),
+        "the selection is read to copy it: {:?}",
+        release.actions
+    );
+    // The panel kept out of it.
+    assert_eq!(changes_of(&state).focus, ChangesFocus::Off);
+    assert_eq!(changes_of(&state).selected_file, 0);
+}
+
+#[test]
+fn a_pane_s_own_mouse_gets_its_release_over_the_panel() {
+    let mut state = opened();
+    press(&mut state, b"\x1b");
+    let mut pane_surface = surface();
+    pane_surface.panes[0].mouse_reporting = true;
+    state.set_pane_surface(pane_surface);
+    frame_at(&mut state, WIDE);
+    let pane = state.hits.panes[0].clone();
+    let start = (pane.inner_rect.x + 1, pane.inner_rect.y);
+    state.handle_raw_events(vec![mouse_at(
+        MouseEventKind::Down(MouseButton::Left),
+        start,
+    )]);
+    assert!(state.pane_mouse_gesture.is_some());
+    let release = state.handle_raw_events(vec![
+        mouse_at(MouseEventKind::Drag(MouseButton::Left), in_panel(&state)),
+        mouse_at(MouseEventKind::Up(MouseButton::Left), in_panel(&state)),
+    ]);
+    let kinds: Vec<_> = release
+        .requests
+        .iter()
+        .flat_map(|request| match request {
+            ClientMessage::ClientShellPaneInput { events, .. } => events
+                .iter()
+                .filter_map(|event| match event {
+                    ClientPaneInputEvent::Mouse { kind, .. } => Some(*kind),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            _ => Vec::new(),
+        })
+        .collect();
+    assert!(
+        kinds.contains(&crate::protocol::ClientMouseKind::Up(
+            crate::protocol::ClientMouseButton::Left
+        )),
+        "the pane gets its release: {kinds:?}"
+    );
+    assert!(state.pane_mouse_gesture.is_none());
+    // So the next click in the pane reaches it.
+    let click = state.handle_raw_events(vec![mouse_at(
+        MouseEventKind::Down(MouseButton::Left),
+        start,
+    )]);
+    assert!(!click.requests.is_empty());
+}
+
+#[test]
+fn a_drag_that_starts_on_the_panel_stays_the_panel_s() {
+    let mut state = opened();
+    press(&mut state, b"\x1b");
+    frame_at(&mut state, WIDE);
+    let pane = state.hits.panes[0].clone();
+    let (rect, _) = state.hits.changes_file_rows[1];
+    state.handle_raw_events(vec![mouse_at(
+        MouseEventKind::Down(MouseButton::Left),
+        (rect.x + 5, rect.y),
+    )]);
+    assert_eq!(changes_of(&state).focus, ChangesFocus::List);
+    // Dragged out over the preview and the pane and released there: no selection starts, no
+    // pane hears of it.
+    let out = (pane.inner_rect.x + 1, pane.inner_rect.y);
+    let drag = state.handle_raw_events(vec![
+        mouse_at(MouseEventKind::Drag(MouseButton::Left), out),
+        mouse_at(MouseEventKind::Up(MouseButton::Left), out),
+    ]);
+    assert!(state.selection.is_none());
+    assert!(drag.requests.is_empty());
+    assert_eq!(changes_of(&state).focus, ChangesFocus::List);
+    // The release ended it: the next drag, of a press elsewhere, is not the panel's.
+    assert!(!changes_of(&state).mouse_press);
 }
