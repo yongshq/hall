@@ -756,6 +756,13 @@ async fn run_client_loop(
                     if let Some(request) = diff {
                         changes::spawn_diff(request, event_tx.clone());
                     }
+                    // A search open over the panel reads the new sets' files again.
+                    if let Some(request) = shell.take_changes_index() {
+                        changes::spawn_index(request, event_tx.clone());
+                    }
+                    if let Some(request) = shell.take_changes_search() {
+                        changes::spawn_search(request, event_tx.clone());
+                    }
                     if repaint {
                         if let Some(frame) =
                             shell.compose(state.reported_size.0, state.reported_size.1)
@@ -773,7 +780,53 @@ async fn run_client_loop(
                 diff,
             } => {
                 if let Some(shell) = state.shell.as_mut() {
-                    if shell.receive_changes_diff(generation, &set_key, &path, uncommitted, *diff) {
+                    let repaint =
+                        shell.receive_changes_diff(generation, &set_key, &path, uncommitted, *diff);
+                    if let Some(request) = shell.take_changes_search() {
+                        changes::spawn_search(request, event_tx.clone());
+                    }
+                    if repaint {
+                        if let Some(frame) =
+                            shell.compose(state.reported_size.0, state.reported_size.1)
+                        {
+                            state.present_frame(frame);
+                        }
+                    }
+                }
+            }
+            ClientLoopEvent::ChangesSearched {
+                generation,
+                hits,
+                matched,
+            } => {
+                if let Some(shell) = state.shell.as_mut() {
+                    let (repaint, diff) = shell.receive_changes_search(generation, *hits, matched);
+                    if let Some(request) = diff {
+                        changes::spawn_diff(request, event_tx.clone());
+                    }
+                    if repaint {
+                        if let Some(frame) =
+                            shell.compose(state.reported_size.0, state.reported_size.1)
+                        {
+                            state.present_frame(frame);
+                        }
+                    }
+                }
+            }
+            ClientLoopEvent::ChangesIndexed {
+                generation,
+                set_key,
+                files,
+            } => {
+                if let Some(shell) = state.shell.as_mut() {
+                    let (repaint, diff) = shell.receive_changes_index(generation, &set_key, files);
+                    if let Some(request) = diff {
+                        changes::spawn_diff(request, event_tx.clone());
+                    }
+                    if let Some(request) = shell.take_changes_search() {
+                        changes::spawn_search(request, event_tx.clone());
+                    }
+                    if repaint {
                         if let Some(frame) =
                             shell.compose(state.reported_size.0, state.reported_size.1)
                         {

@@ -53,6 +53,12 @@ pub(super) fn dispatch_client_shell_actions(
             shell::ClientShellAction::ChangesDiff(request) => {
                 changes::spawn_diff(request, event_tx.clone());
             }
+            shell::ClientShellAction::ChangesIndex(request) => {
+                changes::spawn_index(request, event_tx.clone());
+            }
+            shell::ClientShellAction::ChangesSearch(request) => {
+                changes::spawn_search(request, event_tx.clone());
+            }
             shell::ClientShellAction::ReplayMouse(events) => replay_mouse.extend(events),
             shell::ClientShellAction::Keybind(action) => {
                 debug!(

@@ -12,9 +12,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::*;
 use crate::client::changes::{
-    ChangeSet, ChangedFile, ChangesDiffRequest, ChangesScanRequest, ErrandSource, FileDiff,
+    ChangeSet, ChangedFile, ChangesDiffRequest, ChangesIndexRequest, ChangesScanRequest,
+    ChangesSearchRequest, ErrandSource, FileDiff, IndexedFile, SearchHits,
 };
 use crate::client::reeve_listing::{HandState, ReeveListing};
+use crate::client::shell::changes_search::{push_query_text, ChangesSearch};
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 
 /// Where the panel has the keys, if it has them.
@@ -59,6 +61,11 @@ pub(crate) struct ClientChangesPanel {
     /// The last mouse press landed on the panel or its preview, so its drags and release are
     /// the panel's too; those of a press elsewhere (a selection, a pane's own mouse) are not.
     pub(crate) mouse_press: bool,
+    /// The search over the files' paths and changed lines (`/`).
+    pub(crate) search: ChangesSearch,
+    /// A diff line the preview scrolls to once the selected file's diff is laid out: the first
+    /// match of a file selected under a filter, or the match `n` and `N` went to.
+    pub(crate) diff_target: Option<usize>,
 }
 
 impl ClientChangesPanel {
@@ -88,12 +95,14 @@ impl ClientChangesPanel {
         self.diffs.get(&diff_key(set, file?))
     }
 
-    /// Every file in the panel's order, as (set, file).
+    /// Every file the list shows (under a filter, those it keeps), in the panel's order, as
+    /// (set, file).
     fn files(&self) -> Vec<(usize, usize)> {
         self.sets
             .iter()
             .enumerate()
             .flat_map(|(set, s)| (0..s.files.len()).map(move |file| (set, file)))
+            .filter(|&(set, file)| self.shown(set, file))
             .collect()
     }
 
@@ -285,6 +294,8 @@ impl ClientShellState {
     fn hide_changes_panel(&mut self, outcome: &mut ClientShellInput) {
         self.unfocus_changes(true, outcome);
         self.set_changes_visible(false, outcome);
+        // Hidden, the panel keeps no diff and no index: the next show reads git again.
+        self.changes.forget_search();
     }
 
     /// Gives the panel's list the keys, keeping the pane that had them to give them back to.
@@ -304,6 +315,8 @@ impl ClientShellState {
             return;
         }
         self.changes.focus = ChangesFocus::Off;
+        // The query line closes; a filter on stays.
+        self.changes.search.editing = false;
         outcome.repaint = true;
         let Some(pane_id) = self.changes.return_pane.take() else {
             return;
@@ -478,7 +491,74 @@ impl ClientShellState {
         }
         changes.selected_set = set_index;
         changes.selected_file = file_index;
+        // The index was of the sets before: names are searched at once, the lines once read
+        // again (`take_changes_index`).
+        changes.drop_search_index();
+        // With no lines read, the names are searched between two frames.
+        if changes.refresh_hits() {
+            changes.settle_selection();
+        }
         (changes.visible, changes.diff_request())
+    }
+
+    /// A search too big for a key, queued to run off the UI thread.
+    pub(in crate::client) fn take_changes_search(&mut self) -> Option<ChangesSearchRequest> {
+        self.changes.search.take_request()
+    }
+
+    /// A search run off the UI thread is done: its hits show, if it is the latest, and the
+    /// selection settles on them. Returns whether to repaint, and the diff to read for a file
+    /// it newly selected.
+    pub(in crate::client) fn receive_changes_search(
+        &mut self,
+        generation: u64,
+        hits: SearchHits,
+        matched: usize,
+    ) -> (bool, Option<ChangesDiffRequest>) {
+        let changes = &mut self.changes;
+        if !changes.receive_search(generation, hits, matched) {
+            return (false, None);
+        }
+        let moved = changes.settle_selection();
+        (
+            changes.visible,
+            moved.then(|| changes.diff_request()).flatten(),
+        )
+    }
+
+    /// The files to read for an open search, once a scan has given the sets.
+    pub(in crate::client) fn take_changes_index(&mut self) -> Option<ChangesIndexRequest> {
+        self.changes.index_request()
+    }
+
+    fn request_changes_index(&mut self, outcome: &mut ClientShellInput) {
+        if let Some(request) = self.changes.index_request() {
+            outcome
+                .actions
+                .push(ClientShellAction::ChangesIndex(request));
+        }
+    }
+
+    /// Takes one set's files read for the search and searches again (off the UI thread when
+    /// it is big: `take_changes_search`). Under a filter that kept nothing selected, the first
+    /// file it keeps now is selected, and the selected file's first match is gone to once its
+    /// lines are in. Returns whether to repaint, and the diff to read for a file newly selected
+    /// whose lines could not be read with the rest.
+    pub(in crate::client) fn receive_changes_index(
+        &mut self,
+        generation: u64,
+        set_key: &str,
+        files: Vec<IndexedFile>,
+    ) -> (bool, Option<ChangesDiffRequest>) {
+        let changes = &mut self.changes;
+        if !changes.receive_index(generation, set_key, files) {
+            return (false, None);
+        }
+        let moved = changes.refresh_hits() && changes.settle_selection();
+        (
+            changes.visible,
+            moved.then(|| changes.diff_request()).flatten(),
+        )
     }
 
     /// Takes a file's diff. True when it is the one previewed, so the panel repaints.
@@ -497,8 +577,12 @@ impl ClientShellState {
         changes
             .diffs
             .insert((set_key.to_owned(), path.to_owned(), uncommitted), diff);
-        // A diff read again may differ from the one laid out.
+        // A diff read again may differ from the one laid out, and from the one indexed.
         changes.diff_layout.take();
+        // Its lines are searched again; the selection stays, whatever they hold now.
+        if changes.reindex_file(set_key, path, uncommitted) {
+            changes.refresh_hits();
+        }
         changes.focused()
             && changes.selected().is_some_and(|(set, file)| {
                 set.key == set_key
@@ -515,14 +599,123 @@ impl ClientShellState {
     }
 
     /// Selects a file by its set and place in it; the preview starts at its top.
+    /// Under a filter, the preview goes to the file's first match.
     fn select_changes_file(&mut self, target: (usize, usize), outcome: &mut ClientShellInput) {
         let changes = &mut self.changes;
         if target != (changes.selected_set, changes.selected_file) {
             changes.selected_set = target.0;
             changes.selected_file = target.1;
             changes.diff_scroll = 0;
+            changes.diff_target = None;
             self.request_changes_diff(outcome);
         }
+        if self.changes.filtering() {
+            self.changes.aim_at_first_match();
+        }
+        outcome.repaint = true;
+    }
+
+    /// `/`: the query line takes the keys, and the files are read for it if they are not yet.
+    fn open_changes_search(&mut self, outcome: &mut ClientShellInput) {
+        self.changes.search.editing = true;
+        outcome.repaint = true;
+        self.request_changes_index(outcome);
+    }
+
+    /// The query changed: the hits again, and under a filter that leaves the selected file out,
+    /// the first file it keeps is selected; the preview goes to the first match. A search too
+    /// big for a key runs off the UI thread, and that happens when its hits come.
+    fn changes_query_changed(&mut self, outcome: &mut ClientShellInput) {
+        outcome.repaint = true;
+        self.changes.aim_when_found();
+        if self.changes.refresh_hits() {
+            if self.changes.settle_selection() {
+                self.request_changes_diff(outcome);
+            }
+        } else if let Some(request) = self.changes.search.take_request() {
+            outcome
+                .actions
+                .push(ClientShellAction::ChangesSearch(request));
+        }
+    }
+
+    /// Pasted or committed text while the query line has the keys. True when it took it.
+    pub(super) fn insert_changes_search_text(
+        &mut self,
+        text: &str,
+        outcome: &mut ClientShellInput,
+    ) -> bool {
+        if !self.changes.focused() || !self.changes.search.editing {
+            return false;
+        }
+        push_query_text(&mut self.changes.search.query, text);
+        self.changes_query_changed(outcome);
+        true
+    }
+
+    /// A key while the query line has the keys: text goes into the query, backspace and
+    /// ctrl+u take it out, enter keeps the filter and gives the keys back to the list or the
+    /// preview, esc clears it; up and down still move between the files it keeps.
+    fn route_changes_search_key(
+        &mut self,
+        key: &crate::input::TerminalKey,
+        outcome: &mut ClientShellInput,
+    ) {
+        use crossterm::event::KeyModifiers;
+
+        let (code, modifiers) = crate::config::normalize_key_combo((key.code, key.modifiers));
+        let control = modifiers.contains(KeyModifiers::CONTROL);
+        match code {
+            KeyCode::Esc => {
+                self.changes.search.editing = false;
+                self.changes.search.query.clear();
+                self.changes.diff_target = None;
+                self.changes_query_changed(outcome);
+            }
+            KeyCode::Enter => {
+                self.changes.search.editing = false;
+                outcome.repaint = true;
+            }
+            KeyCode::Backspace => {
+                self.changes.search.query.pop();
+                self.changes_query_changed(outcome);
+            }
+            KeyCode::Char('u') if control => {
+                self.changes.search.query.clear();
+                self.changes_query_changed(outcome);
+            }
+            KeyCode::Down => self.move_changes_file(1, outcome),
+            KeyCode::Up => self.move_changes_file(-1, outcome),
+            _ => {
+                if let Some(character) = crate::input::keybind_help_text_char(key) {
+                    if !character.is_control() {
+                        self.changes.search.query.push(character);
+                        self.changes_query_changed(outcome);
+                    }
+                } else if let Some(binding) =
+                    crate::input::resolve_direct_binding(&self.config.keybinds.keybinds, key)
+                {
+                    self.unfocus_changes(false, outcome);
+                    self.record_binding(binding, outcome);
+                }
+            }
+        }
+    }
+
+    /// `n` and `N` under a filter: the preview goes to the next or the previous match, through
+    /// the kept files, round from the last to the first.
+    fn jump_changes_match(&mut self, forward: bool, outcome: &mut ClientShellInput) {
+        let Some((set, file, line)) = self.changes.next_match(forward) else {
+            return;
+        };
+        if (set, file) != (self.changes.selected_set, self.changes.selected_file) {
+            self.changes.selected_set = set;
+            self.changes.selected_file = file;
+            self.changes.diff_scroll = 0;
+            self.request_changes_diff(outcome);
+        }
+        self.changes.search.current = Some((set, file, line));
+        self.changes.diff_target = Some(line);
         outcome.repaint = true;
     }
 
@@ -582,7 +775,12 @@ impl ClientShellState {
             self.hide_changes_panel(outcome);
             return;
         }
+        if self.changes.search.editing {
+            self.route_changes_search_key(key, outcome);
+            return;
+        }
         let preview = self.changes.focus == ChangesFocus::Preview;
+        let filtering = self.changes.filtering();
         let (code, modifiers) = panel_key(key);
         let control = modifiers.contains(KeyModifiers::CONTROL);
         let far = isize::MAX / 2;
@@ -639,6 +837,13 @@ impl ClientShellState {
                 } else {
                     self.move_changes_file(far, outcome);
                 }
+            }
+            KeyCode::Char('/') if !control => self.open_changes_search(outcome),
+            KeyCode::Char('n') if !control && preview && filtering => {
+                self.jump_changes_match(true, outcome)
+            }
+            KeyCode::Char('N') if !control && preview && filtering => {
+                self.jump_changes_match(false, outcome)
             }
             KeyCode::Char('n') if !control => self.move_changes_file(1, outcome),
             KeyCode::Char('p') if !control => self.move_changes_file(-1, outcome),

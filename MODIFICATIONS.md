@@ -1,6 +1,6 @@
 # Modifications to herdr
 
-Hall is a modified version of herdr v0.9.0 (commit b99002ac99b09e00b4ca692436cb15a6b0d676f1), Apache-2.0; see [NOTICE](NOTICE). Every herdr file hall changes is listed here, kept current with each change. Files hall adds (`crates/`, `scripts/`, hall's own `docs/*.md`, `docs/adr/`, `docs/research/`, `GLOSSARY.md`, `NOTICE`, this file, `tests/hall_separation.rs`, `tests/hall_stop_guard.rs`, `tests/fixtures/hall-endpoint-welcome-1001.json`, `src/client/reeve_listing.rs`, `src/client/shell/reeve_tree.rs`, `src/client/shell/reeve_alerts.rs`, `src/client/shell/tests/reeve_tree.rs`, `src/client/shell/tests/reeve_alerts.rs`, `src/client/changes.rs`, `src/client/shell/changes.rs`, `src/client/shell/changes_render.rs` and `src/client/shell/tests/changes.rs`) are hall's own and not listed.
+Hall is a modified version of herdr v0.9.0 (commit b99002ac99b09e00b4ca692436cb15a6b0d676f1), Apache-2.0; see [NOTICE](NOTICE). Every herdr file hall changes is listed here, kept current with each change. Files hall adds (`crates/`, `scripts/`, hall's own `docs/*.md`, `docs/adr/`, `docs/research/`, `GLOSSARY.md`, `NOTICE`, this file, `tests/hall_separation.rs`, `tests/hall_stop_guard.rs`, `tests/fixtures/hall-endpoint-welcome-1001.json`, `src/client/reeve_listing.rs`, `src/client/shell/reeve_tree.rs`, `src/client/shell/reeve_alerts.rs`, `src/client/shell/tests/reeve_tree.rs`, `src/client/shell/tests/reeve_alerts.rs`, `src/client/changes.rs`, `src/client/shell/changes.rs`, `src/client/shell/changes_render.rs`, `src/client/shell/changes_search.rs` and `src/client/shell/tests/changes.rs`) are hall's own and not listed.
 
 ## Repository and build
 
@@ -312,3 +312,21 @@ The Changes view becomes a panel on the right edge, full height beside the panes
 | `src/input/keybind_help.rs` | The help names the Changes panel. |
 | `docs/next/website/src/data/config-reference.json` | `keys.changes`' new default; `ui.changes_width`. |
 | `docs/next/website/src/content/docs/keyboard.mdx` | The Changes panel: its keys, focus, preview and width; what a click on the panel, the preview or elsewhere does, and that a drag released over the panel is the panel's only when it began there. |
+
+## Changes panel search (2026-12-27)
+
+`/` in the Changes panel searches the files' paths and changed lines; the index and the search are hall's own files (`src/client/changes.rs`, `src/client/shell/changes_search.rs`).
+
+| File | Change |
+|---|---|
+| `Cargo.toml` | `memchr` (already in the tree) for the search over the changed lines. |
+| `Cargo.lock` | Hall's own `memchr` dependency. |
+| `src/client/mod.rs` | The loop takes the search's index (each set's files, read off the UI thread) and its results run off the UI thread, starts the index for an open search once a scan is in, and starts a search too big for a key on a thread of its own. |
+| `src/client/events.rs` | The `ChangesIndexed` and `ChangesSearched` loop events. |
+| `src/client/shell_runtime.rs` | The `ChangesIndex` and `ChangesSearch` shell actions run on threads of their own. |
+| `src/client/shell.rs` | The `changes_search` module. |
+| `src/client/shell/state.rs` | The `ChangesIndex` and `ChangesSearch` shell actions. |
+| `src/client/shell/input.rs` | Text and pastes go to the panel's query line while it has the keys. |
+| `src/client/shell/composition.rs` | The query line's cursor while it has the keys; the preview's scroll to a match, once done, is cleared. |
+| `src/input/keybind_help.rs` | The help lists the panel's `/` and its preview's `n`/`N`. |
+| `docs/next/website/src/content/docs/keyboard.mdx` | The panel's search: what it matches, its keys, the hit counts, `n`/`N`, and that it reads git once and then searches in memory. |

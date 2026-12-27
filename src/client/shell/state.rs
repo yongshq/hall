@@ -330,6 +330,10 @@ pub(crate) enum ClientShellAction {
     ChangesScan(crate::client::changes::ChangesScanRequest),
     /// hall: read one file's diff for the Changes view, off the UI thread.
     ChangesDiff(crate::client::changes::ChangesDiffRequest),
+    /// hall: read every listed file's diff for the Changes panel's search, off the UI thread.
+    ChangesIndex(crate::client::changes::ChangesIndexRequest),
+    /// hall: run the Changes panel's search off the UI thread, when it is too big for a key.
+    ChangesSearch(crate::client::changes::ChangesSearchRequest),
 }
 
 #[derive(Default)]

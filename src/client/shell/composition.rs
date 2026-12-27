@@ -401,7 +401,16 @@ impl ClientShellState {
                 .flatten();
             frame.replace_from_ratatui_buffer_preserving_effects(&composed, cursor);
             if self.changes.focused() {
-                frame.cursor = None;
+                // The panel's query line, while it has the keys, shows the only cursor.
+                frame.cursor = rendered.cursor.map(|(x, y)| crate::protocol::CursorState {
+                    x,
+                    y,
+                    visible: true,
+                    shape: 0,
+                });
+            }
+            if rendered.diff_target_used {
+                self.changes.diff_target = None;
             }
             self.hits.changes_panel = rendered.panel;
             self.hits.changes_preview = rendered.preview;

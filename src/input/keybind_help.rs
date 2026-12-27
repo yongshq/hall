@@ -173,6 +173,9 @@ pub(crate) fn keybind_help_groups(
                     binding_label(&keybinds.changes),
                     "changes panel (git diffs)",
                 ),
+                // hall: the Changes panel's own keys for its search.
+                entry("/ (changes panel)", "search paths and changed lines"),
+                entry("n / N (changes preview)", "next / previous match"),
                 entry(binding_label(&keybinds.new_workspace), "new workspace"),
                 entry(binding_label(&keybinds.new_worktree), "new worktree"),
                 entry(binding_label(&keybinds.open_worktree), "open worktree"),

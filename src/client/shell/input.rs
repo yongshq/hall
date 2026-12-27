@@ -191,6 +191,10 @@ impl ClientShellState {
                         if self.insert_overlay_text(&text) {
                             outcome.repaint = true;
                         } else if self.overlay.is_none()
+                            && self.insert_changes_search_text(&text, &mut outcome)
+                        {
+                            // hall: the Changes panel's query line took it.
+                        } else if self.overlay.is_none()
                             && self.mode == ClientShellMode::Terminal
                             && !self.changes_focused()
                         {
@@ -226,6 +230,10 @@ impl ClientShellState {
                     } else if !self.popup_pending {
                         if self.insert_overlay_text(&text) {
                             outcome.repaint = true;
+                        } else if self.overlay.is_none()
+                            && self.insert_changes_search_text(&text, &mut outcome)
+                        {
+                            // hall: the Changes panel's query line took it.
                         } else if self.overlay.is_none()
                             && self.mode == ClientShellMode::Terminal
                             && !self.changes_focused()

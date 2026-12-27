@@ -2,7 +2,9 @@
 //! unified diff over the panes to the panel's left.
 
 use super::*;
-use crate::client::changes::{ChangeSet, ChangedFile, DiffLine, DiffLineKind, FileDiff};
+use crate::client::changes::{
+    ChangeSet, ChangedFile, ChangesHit, DiffLine, DiffLineKind, FileDiff, Needle,
+};
 use crate::client::shell::changes::{diff_key, ChangesFocus, ClientChangesPanel};
 
 /// A file row drawn, with its set and its place in that set.
@@ -20,6 +22,10 @@ pub(crate) struct ChangesPanelRender {
     pub(crate) diff_max_scroll: usize,
     /// The row the diff was drawn from; none when no preview was drawn, so it keeps its place.
     pub(crate) diff_scroll: Option<usize>,
+    /// The preview went to the line it was asked to (`diff_target`), so that is done.
+    pub(crate) diff_target_used: bool,
+    /// Where the cursor stands while the query line has the keys.
+    pub(crate) cursor: Option<(u16, u16)>,
 }
 
 /// Draws the panel in `area` and, while it has the keys, the preview in `preview`.
@@ -54,16 +60,35 @@ pub(crate) fn render_changes_panel(
     if inner.width < 4 || inner.height < 4 {
         return render;
     }
-    render_panel_header(b, inner, o, base, p);
+    render.cursor = render_panel_header(b, inner, o, base, p);
     let footer_y = inner.bottom() - 1;
     let footers: &[&str] = match o.focus {
+        _ if o.search.editing && o.focused() => &[
+            " type to search · enter keep · esc clear",
+            " enter keep · esc clear",
+            " esc clear",
+        ],
+        ChangesFocus::List if o.filtering() => &[
+            " j/k match · enter diff · / edit · r refresh · esc back",
+            " j/k match · enter diff · / edit · esc back",
+            " j/k match · / edit · esc back",
+            " esc back",
+        ],
         ChangesFocus::List => &[
-            " j/k file · enter diff · ^d/^u scroll · r refresh · esc back",
-            " j/k file · enter diff · r · esc back",
+            " j/k file · enter diff · / search · ^d/^u scroll · r refresh · esc back",
+            " j/k file · enter diff · / search · r · esc back",
+            " j/k · enter diff · / search · esc back",
             " j/k · enter diff · esc back",
             " esc back",
         ],
+        ChangesFocus::Preview if o.filtering() => &[
+            " j/k scroll · n/N match · g/G ends · / edit · esc list",
+            " j/k scroll · n/N match · esc list",
+            " n/N match · esc list",
+            " esc list",
+        ],
         ChangesFocus::Preview => &[
+            " j/k scroll · n/p file · g/G ends · / search · esc list",
             " j/k scroll · n/p file · g/G ends · esc list",
             " j/k scroll · n/p file · esc list",
             " esc list",
@@ -94,12 +119,13 @@ pub(crate) fn render_changes_panel(
             .bg(p.panel_bg)
             .remove_modifier(Modifier::DIM);
         clear(b, preview, style);
-        let (height, max_scroll, scroll) =
+        let (height, max_scroll, scroll, target_used) =
             render_diff(b, preview, o, o.focus == ChangesFocus::Preview, style, p);
         render.preview = preview;
         render.diff_height = height;
         render.diff_max_scroll = max_scroll;
         render.diff_scroll = Some(scroll);
+        render.diff_target_used = target_used;
     }
     render
 }
@@ -115,14 +141,16 @@ fn clear(b: &mut Buffer, area: Rect, style: Style) {
     b.set_style(area, style);
 }
 
-/// The title, the count of files and lines, and the second row's word on loading or a note.
+/// The title, the count of files and lines (under a filter, of the files it keeps), and the
+/// second row: the query line while the search is open or a filter is on, else a word on
+/// loading or a note. Returns where the cursor stands while the query line has the keys.
 fn render_panel_header(
     b: &mut Buffer,
     inner: Rect,
     o: &ClientChangesPanel,
     base: Style,
     p: &Palette,
-) {
+) -> Option<(u16, u16)> {
     let title = if o.focused() {
         base.fg(p.accent).add_modifier(Modifier::BOLD)
     } else {
@@ -130,6 +158,24 @@ fn render_panel_header(
     };
     let right = inner.right();
     let x = put_segment(b, inner.x, inner.y, right, " Changes", title);
+    if o.search.active() {
+        if o.filtering() {
+            let matched = o.search.matched;
+            put_segment(
+                b,
+                x,
+                inner.y,
+                right,
+                &format!(
+                    "  {matched} file{} match{}",
+                    if matched == 1 { "" } else { "s" },
+                    if matched == 1 { "es" } else { "" }
+                ),
+                base.fg(p.accent),
+            );
+        }
+        return render_query_line(b, inner, o, base, p);
+    }
     let files: usize = o
         .sets
         .iter()
@@ -169,7 +215,7 @@ fn render_panel_header(
     } else if let Some(note) = o.note.as_deref() {
         (format!(" {note}"), p.peach)
     } else {
-        return;
+        return None;
     };
     put_text(
         b,
@@ -179,6 +225,44 @@ fn render_panel_header(
         &fit_end(&text, inner.width as usize),
         base.fg(color),
     );
+    None
+}
+
+/// The query line, ` / query`, its end kept in view, with `reading git…` or `indexing…` at
+/// its right while the files are read. Returns the cursor's place while it has the keys.
+fn render_query_line(
+    b: &mut Buffer,
+    inner: Rect,
+    o: &ClientChangesPanel,
+    base: Style,
+    p: &Palette,
+) -> Option<(u16, u16)> {
+    let y = inner.y + 1;
+    let editing = o.search.editing && o.focused();
+    let status = if o.loading {
+        "reading git… "
+    } else if o.search.indexing() {
+        "indexing… "
+    } else if o.search.searching {
+        "searching… "
+    } else {
+        ""
+    };
+    let status_width = display_width(status) as usize;
+    let room = (inner.width as usize).saturating_sub(status_width + 4);
+    let query = fit_start(&o.search.query, room);
+    let x = put_segment(b, inner.x, y, inner.right(), " / ", base.fg(p.accent));
+    let style = if editing {
+        base.fg(p.text)
+    } else {
+        base.fg(p.overlay1)
+    };
+    let end = put_segment(b, x, y, inner.right(), &query, style);
+    if !status.is_empty() {
+        let at = inner.right().saturating_sub(status_width as u16);
+        put_segment(b, at, y, inner.right(), status, base.fg(p.yellow));
+    }
+    editing.then(|| (end.min(inner.right().saturating_sub(1)), y))
 }
 
 /// One line of the panel's list.
@@ -195,23 +279,34 @@ enum PanelRow {
     More(usize),
 }
 
+/// The list's rows; under a filter, only the files it keeps, and the sets with none left out.
 fn panel_rows(o: &ClientChangesPanel) -> Vec<PanelRow> {
     let mut rows = Vec::new();
     let mut group: Option<Option<&str>> = None;
+    let filtering = o.filtering();
     for (index, set) in o.sets.iter().enumerate() {
+        let shown: Vec<usize> = (0..set.files.len())
+            .filter(|&file| o.shown(index, file))
+            .collect();
+        if filtering && shown.is_empty() {
+            continue;
+        }
         if group != Some(set.group.as_deref()) {
             group = Some(set.group.as_deref());
             rows.push(PanelRow::Group(set.group.clone()));
         }
         rows.push(PanelRow::Label(index));
         rows.push(PanelRow::Detail(index));
-        for (file, f) in set.files.iter().enumerate() {
-            if f.uncommitted && !set.files[..file].iter().any(|f| f.uncommitted) {
+        let mut uncommitted = false;
+        for file in shown {
+            if set.files[file].uncommitted && !uncommitted {
+                uncommitted = true;
                 rows.push(PanelRow::Uncommitted);
             }
             rows.push(PanelRow::File(index, file));
         }
-        if set.more_files > 0 {
+        // The files past the cap are not searched.
+        if set.more_files > 0 && !filtering {
             rows.push(PanelRow::More(set.more_files));
         }
     }
@@ -239,6 +334,15 @@ fn render_panel_list(
         return (0, hits);
     }
     let rows = panel_rows(o);
+    if rows.is_empty() {
+        let text = if o.search.indexing() || o.loading {
+            " no file matches yet: indexing…"
+        } else {
+            " no file matches"
+        };
+        put_text(b, body.x, body.y, body.width, text, base.fg(p.overlay0));
+        return (0, hits);
+    }
     let height = body.height as usize;
     let selected = rows
         .iter()
@@ -316,7 +420,12 @@ fn render_panel_list(
                     (true, false) => base.bg(p.surface0),
                     _ => base,
                 };
-                render_file_row(b, rect, &o.sets[*set].files[*file], style, p);
+                let hit = if o.filtering() {
+                    o.search.hit(*set, *file)
+                } else {
+                    None
+                };
+                render_file_row(b, rect, &o.sets[*set].files[*file], hit, style, p);
                 hits.push((rect, (*set, *file)));
             }
             PanelRow::More(count) => put_text(
@@ -382,14 +491,27 @@ fn counts(file: &ChangedFile) -> Option<(String, String)> {
 }
 
 /// A file's row: its status letter, its path cut from the start so the name shows, and its
-/// `+added -removed` at the right edge (or what it is, when it has no lines).
-fn render_file_row(b: &mut Buffer, rect: Rect, file: &ChangedFile, style: Style, p: &Palette) {
+/// `+added -removed` at the right edge (or what it is, when it has no lines); under a filter,
+/// its hits there instead (`name` when only its path holds the query).
+fn render_file_row(
+    b: &mut Buffer,
+    rect: Rect,
+    file: &ChangedFile,
+    hit: Option<ChangesHit>,
+    style: Style,
+    p: &Palette,
+) {
     let y = rect.y;
     let width = rect.width as usize;
     b.set_style(rect, style);
-    let (plus, minus) = match file.special {
-        Some(special) => (special.short().to_owned(), String::new()),
-        None => counts(file).unwrap_or_else(|| ("bin".to_owned(), String::new())),
+    let (plus, minus) = match (hit, file.special) {
+        (Some(ChangesHit::Lines(count)), _) => (
+            format!("{count} hit{}", if count == 1 { "" } else { "s" }),
+            String::new(),
+        ),
+        (Some(ChangesHit::Name), _) => ("name".to_owned(), String::new()),
+        (None, Some(special)) => (special.short().to_owned(), String::new()),
+        (None, None) => counts(file).unwrap_or_else(|| ("bin".to_owned(), String::new())),
     };
     let counts_width = plus.len() + minus.len() + usize::from(!minus.is_empty()) + 1;
     let path_width = width.saturating_sub(5 + counts_width);
@@ -412,7 +534,9 @@ fn render_file_row(b: &mut Buffer, rect: Rect, file: &ChangedFile, style: Style,
         style.fg(p.text),
     );
     let counts_x = rect.right().saturating_sub(counts_width as u16);
-    if minus.is_empty() {
+    if matches!(hit, Some(ChangesHit::Lines(_))) {
+        put_segment(b, counts_x, y, rect.right(), &plus, style.fg(p.accent));
+    } else if minus.is_empty() {
         put_segment(b, counts_x, y, rect.right(), &plus, style.fg(p.overlay0));
     } else {
         let x = put_segment(b, counts_x, y, rect.right(), &plus, style.fg(p.green));
@@ -440,8 +564,8 @@ fn column_title(b: &mut Buffer, area: Rect, title: &str, focused: bool, base: St
     );
 }
 
-/// Draws the selected file's diff; returns the rows its lines get, how far they scroll, and
-/// the row it was drawn from.
+/// Draws the selected file's diff; returns the rows its lines get, how far they scroll, the
+/// row it was drawn from, and whether it went to the line asked for (`diff_target`).
 fn render_diff(
     b: &mut Buffer,
     area: Rect,
@@ -449,7 +573,7 @@ fn render_diff(
     focused: bool,
     base: Style,
     p: &Palette,
-) -> (usize, usize, usize) {
+) -> (usize, usize, usize, bool) {
     let file = o.selected().and_then(|(_, file)| file);
     let title = match o.selected() {
         Some((set, Some(file))) => {
@@ -484,25 +608,31 @@ fn render_diff(
             base.fg(color),
         );
     };
-    let Some(file) = file else {
-        message(b, "no file selected", p.overlay0);
-        return (height, 0, 0);
+    let hidden = o.filtering() && !o.shown(o.selected_set, o.selected_file);
+    let Some(file) = file.filter(|_| !hidden) else {
+        let text = if hidden {
+            "no file matches the search"
+        } else {
+            "no file selected"
+        };
+        message(b, text, p.overlay0);
+        return (height, 0, 0, false);
     };
     let Some(diff) = o.selected_diff() else {
         message(b, "reading diff…", p.overlay0);
-        return (height, 0, 0);
+        return (height, 0, 0, false);
     };
     if let Some(error) = diff.error.as_deref() {
         message(b, &format!("cannot read the diff: {error}"), p.red);
-        return (height, 0, 0);
+        return (height, 0, 0, false);
     }
     if diff.binary {
         message(b, "binary, not shown", p.overlay1);
-        return (height, 0, 0);
+        return (height, 0, 0, false);
     }
     if let Some(note) = diff.note.as_deref() {
         message(b, note, p.overlay1);
-        return (height, 0, 0);
+        return (height, 0, 0, false);
     }
     if diff.lines.is_empty() {
         let text = if file.old_path.is_some() {
@@ -511,7 +641,7 @@ fn render_diff(
             "no content change (mode or type only)"
         };
         message(b, text, p.overlay1);
-        return (height, 0, 0);
+        return (height, 0, 0, false);
     }
     let width = body.width as usize;
     let key = o
@@ -532,11 +662,24 @@ fn render_diff(
             cached.insert(layout)
         }
     };
+    // A match asked for goes two rows below the top, so the lines before it show.
+    let target = o.diff_target.filter(|&line| line < layout.lines);
+    if let Some(line) = target {
+        scroll = layout.starts[line].saturating_sub(2);
+    }
     let total = layout.total() + usize::from(diff.truncated);
     let max_scroll = total.saturating_sub(height);
     let scroll = scroll.min(max_scroll);
-    render_diff_lines(b, body, diff, layout, scroll, base, p);
-    (height, max_scroll, scroll)
+    let marks = o.search.needle.as_ref().map(|needle| {
+        let current = o
+            .search
+            .current
+            .filter(|&(set, file, _)| (set, file) == (o.selected_set, o.selected_file))
+            .map(|(_, _, line)| line);
+        (needle, current)
+    });
+    render_diff_lines(b, body, diff, layout, scroll, marks, base, p);
+    (height, max_scroll, scroll, target.is_some())
 }
 
 /// How a diff's lines fold into rows at one width: a line wider than the column wraps onto
@@ -640,15 +783,22 @@ impl DiffLayout {
     }
 }
 
+/// What the search marks in the preview: the needle, and the line `n` or `N` last went to.
+type SearchMarks<'a> = Option<(&'a Needle, Option<usize>)>;
+
 /// Draws the diff's rows from row `scroll` on: each line's first row with its numbers and
 /// marker, its wrapped rows below with the gutter blank, all in the line's colour. Only the
-/// rows in view are wrapped: the first line from the row at the top.
+/// rows in view are wrapped: the first line from the row at the top. Under a filter, each match
+/// in an added or removed line is drawn on the accent colour, those of the line last gone to on
+/// yellow, cell by cell as the row's graphemes are drawn, so a wide one is marked whole.
+#[allow(clippy::too_many_arguments)]
 fn render_diff_lines(
     b: &mut Buffer,
     body: Rect,
     diff: &FileDiff,
     layout: &DiffLayout,
     scroll: usize,
+    marks: SearchMarks<'_>,
     base: Style,
     p: &Palette,
 ) {
@@ -659,18 +809,29 @@ fn render_diff_lines(
     let blank_gutter = " ".repeat(digits * 2 + 2);
     let (first, mut skip) = layout.line_at(scroll);
     let mut row = 0;
-    for line in diff.lines.iter().skip(first) {
+    for (index, line) in diff.lines.iter().enumerate().skip(first) {
         if row >= height {
             break;
         }
-        let text = if skip > 0 {
-            line.text
-                .get(layout.row_start(scroll)..)
-                .unwrap_or_default()
+        let offset = if skip > 0 {
+            layout.row_start(scroll)
         } else {
-            line.text.as_str()
+            0
         };
-        let rows = wrap_rows(text, layout.width_of(line), height - row);
+        let text = line.text.get(offset..).unwrap_or_default();
+        let rows = wrap_pieces(text, layout.width_of(line), height - row);
+        let changed = matches!(line.kind, DiffLineKind::Added | DiffLineKind::Removed);
+        let found = marks
+            .filter(|_| changed)
+            .map(|(needle, current)| {
+                let mark = if current == Some(index) {
+                    p.yellow
+                } else {
+                    p.accent
+                };
+                (needle.ranges(&line.text), mark)
+            })
+            .filter(|(ranges, _)| !ranges.is_empty());
         let (marker, style) = match line.kind {
             DiffLineKind::Hunk => ("", base.fg(p.blue).bg(p.surface0)),
             DiffLineKind::Context => (" ", base.fg(p.text)),
@@ -678,7 +839,8 @@ fn render_diff_lines(
             DiffLineKind::Removed => ("-", base.fg(p.red)),
             DiffLineKind::Note => ("", base.fg(p.overlay0).add_modifier(Modifier::ITALIC)),
         };
-        for (part, text) in rows.iter().enumerate() {
+        for (part, pieces) in rows.iter().enumerate() {
+            let text: String = pieces.iter().map(|piece| piece.text).collect();
             let part = skip + part;
             if row >= height {
                 break;
@@ -714,6 +876,19 @@ fn render_diff_lines(
                 &format!("{marker}{text}"),
                 style,
             );
+            if let Some((ranges, mark)) = found.as_ref() {
+                let mark = style.bg(*mark).fg(contrast(p));
+                let mut at = x + display_width(marker);
+                for piece in pieces {
+                    let byte = offset + piece.at;
+                    if ranges.iter().any(|range| range.contains(&byte)) {
+                        for cell in at..(at + piece.width as u16).min(rect.right()) {
+                            b[(cell, y)].set_style(mark);
+                        }
+                    }
+                    at += piece.width as u16;
+                }
+            }
         }
         skip = 0;
     }
@@ -731,17 +906,27 @@ fn render_diff_lines(
 
 /// The first `limit` rows of a diff line made safe to draw (`pieces`) and wrapped to `width`
 /// columns as `wrap_ranges` cuts it; an empty line is one empty row.
+#[cfg(test)]
 fn wrap_rows(text: &str, width: usize, limit: usize) -> Vec<String> {
+    wrap_pieces(text, width, limit)
+        .into_iter()
+        .map(|row| row.iter().map(|piece| piece.text).collect())
+        .collect()
+}
+
+/// The first `limit` rows of a diff line as `wrap_rows` gives them, each as its pieces, so
+/// what is drawn can be traced back to the bytes of the line.
+fn wrap_pieces(text: &str, width: usize, limit: usize) -> Vec<Vec<Piece<'_>>> {
     let mut ranges = Vec::new();
     wrap_ranges(text, width, |start, end, _| {
         ranges.push(start..end);
         ranges.len() < limit
     });
     let end = ranges.last().map_or(0, |range| range.end);
-    let pieces: Vec<&str> = pieces(text).take(end).map(|piece| piece.text).collect();
+    let pieces: Vec<Piece<'_>> = pieces(text).take(end).collect();
     ranges
         .into_iter()
-        .map(|range| pieces[range].concat())
+        .map(|range| pieces[range].to_vec())
         .collect()
 }
 

@@ -4,6 +4,7 @@ mod actions;
 mod agent_sidebar;
 mod aggregate_navigation;
 mod changes;
+mod changes_search;
 mod composition;
 mod config;
 mod context_menu;

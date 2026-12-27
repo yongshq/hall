@@ -36,6 +36,18 @@ pub(super) enum ClientLoopEvent {
         uncommitted: bool,
         diff: Box<changes::FileDiff>,
     },
+    /// hall: the Changes panel's search of that generation, run off the UI thread.
+    ChangesSearched {
+        generation: u64,
+        hits: Box<changes::SearchHits>,
+        matched: usize,
+    },
+    /// hall: one set's files read for the Changes panel's search, off the UI thread.
+    ChangesIndexed {
+        generation: u64,
+        set_key: String,
+        files: Vec<changes::IndexedFile>,
+    },
     ActivateEndpoint {
         endpoint_id: endpoint::ClientEndpointId,
         target: Option<shell::ClientEndpointFocusTarget>,

@@ -1609,3 +1609,600 @@ fn a_drag_that_starts_on_the_panel_stays_the_panel_s() {
     // The release ended it: the next drag, of a press elsewhere, is not the panel's.
     assert!(!changes_of(&state).mouse_press);
 }
+
+// The search (`/`).
+
+fn diff_lines(lines: &[(DiffLineKind, &str)]) -> FileDiff {
+    let mut new = 0;
+    FileDiff {
+        lines: lines
+            .iter()
+            .map(|(kind, text)| {
+                new += usize::from(*kind != DiffLineKind::Hunk);
+                DiffLine {
+                    kind: *kind,
+                    old: None,
+                    new: (*kind != DiffLineKind::Hunk).then_some(new),
+                    text: (*text).into(),
+                }
+            })
+            .collect(),
+        ..FileDiff::default()
+    }
+}
+
+/// An errand's set with two committed files and one uncommitted, and a folder's set of two.
+fn search_sets() -> Vec<ChangeSet> {
+    let mut errand = set(
+        "errand:ansel-fix",
+        Some("ansel"),
+        "hall: ansel-fix, 2 commits",
+        Some("working"),
+    );
+    errand.copy = Some(ChangeSource::Worktree {
+        root: PathBuf::from("/r/hall.worktrees/ansel-fix"),
+        head: "HEAD".into(),
+    });
+    errand.files = vec![
+        file_of("src/lib.rs", false),
+        file_of("src/main.rs", false),
+        file_of("src/lib.rs", true),
+    ];
+    let mut site = set("folder:/r/site", None, "site: uncommitted", None);
+    site.files = vec![
+        file_of("index.html", false),
+        file_of("search/page.css", false),
+    ];
+    vec![errand, site]
+}
+
+/// The diff of each file of `search_sets`. The committed `src/lib.rs` holds "needle" three
+/// times in its changed lines, and once more in a context line and its hunk header, which do
+/// not count.
+fn search_diff(path: &str, uncommitted: bool) -> FileDiff {
+    use DiffLineKind::{Added, Context, Hunk, Removed};
+    match (path, uncommitted) {
+        ("src/lib.rs", false) => diff_lines(&[
+            (Hunk, "@@ -1,2 +1,2 @@ fn needle()"),
+            (Context, "let needle = 0;"),
+            (Removed, "old Needle"),
+            (Added, "new needle here needle"),
+        ]),
+        ("src/main.rs", _) => diff_lines(&[(Hunk, "@@ -0,0 +1 @@"), (Added, "fn main() {}")]),
+        ("src/lib.rs", true) => diff_lines(&[(Hunk, "@@ -0,0 +1 @@"), (Added, "needle in copy")]),
+        ("index.html", _) => diff_lines(&[(Hunk, "@@ -0,0 +1 @@"), (Added, "<p>nothing</p>")]),
+        _ => diff_lines(&[(Hunk, "@@ -0,0 +1 @@"), (Added, "body {}")]),
+    }
+}
+
+fn index_requests(outcome: &ClientShellInput) -> Vec<crate::client::changes::ChangesIndexRequest> {
+    outcome
+        .actions
+        .iter()
+        .filter_map(|action| match action {
+            ClientShellAction::ChangesIndex(request) => Some(request.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Answers an index request as the reader would: each asked file's diff and lines, set by set.
+fn answer_index(
+    state: &mut ClientShellState,
+    request: &crate::client::changes::ChangesIndexRequest,
+) {
+    for set in &request.sets {
+        let files = set
+            .parts
+            .iter()
+            .flat_map(|(_, files)| files)
+            .map(|file| {
+                let diff = search_diff(&file.path, file.uncommitted);
+                crate::client::changes::IndexedFile {
+                    path: file.path.clone(),
+                    uncommitted: file.uncommitted,
+                    index: crate::client::changes::FileIndex::new(&diff),
+                    diff,
+                }
+            })
+            .collect();
+        state.receive_changes_index(request.generation, &set.set_key, files);
+    }
+}
+
+fn typed(state: &mut ClientShellState, text: &str) {
+    for character in text.chars() {
+        press(state, character.to_string().as_bytes());
+    }
+}
+
+fn panel_text(state: &mut ClientShellState) -> String {
+    let screen = rows(&frame_at(state, WIDE));
+    let x = state.hits.changes_panel.x as usize;
+    screen
+        .iter()
+        .map(|row| row.chars().skip(x).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn selected(state: &ClientShellState) -> (usize, usize) {
+    (
+        changes_of(state).selected_set,
+        changes_of(state).selected_file,
+    )
+}
+
+/// The panel opened on `search_sets`, the first file's diff read, and `/` pressed: returns it
+/// with the index request `/` made.
+fn searching() -> (
+    ClientShellState,
+    crate::client::changes::ChangesIndexRequest,
+) {
+    let (mut state, generation) = opened_with(search_sets());
+    state.receive_changes_diff(
+        generation,
+        "errand:ansel-fix",
+        "src/lib.rs",
+        false,
+        search_diff("src/lib.rs", false),
+    );
+    let slash = press(&mut state, b"/");
+    assert!(changes_of(&state).search.editing);
+    let requests = index_requests(&slash);
+    assert_eq!(requests.len(), 1, "the first / reads the files once");
+    (state, requests.into_iter().next().unwrap())
+}
+
+#[test]
+fn slash_reads_each_set_once_leaving_out_the_diffs_already_read() {
+    let (mut state, request) = searching();
+    let asked: Vec<_> = request
+        .sets
+        .iter()
+        .map(|set| {
+            let parts: Vec<_> = set
+                .parts
+                .iter()
+                .map(|(source, files)| {
+                    let paths: Vec<_> = files
+                        .iter()
+                        .map(|f| (f.path.clone(), f.uncommitted))
+                        .collect();
+                    (source.clone(), paths)
+                })
+                .collect();
+            (set.set_key.clone(), parts)
+        })
+        .collect();
+    let hall = ChangeSource::Worktree {
+        root: PathBuf::from("/r/hall"),
+        head: "HEAD".into(),
+    };
+    let copy = ChangeSource::Worktree {
+        root: PathBuf::from("/r/hall.worktrees/ansel-fix"),
+        head: "HEAD".into(),
+    };
+    assert_eq!(
+        asked,
+        vec![
+            (
+                "errand:ansel-fix".to_owned(),
+                vec![
+                    (hall.clone(), vec![("src/main.rs".to_owned(), false)]),
+                    (copy, vec![("src/lib.rs".to_owned(), true)]),
+                ]
+            ),
+            (
+                "folder:/r/site".to_owned(),
+                vec![(
+                    hall,
+                    vec![
+                        ("index.html".to_owned(), false),
+                        ("search/page.css".to_owned(), false)
+                    ]
+                )]
+            ),
+        ],
+        "one git diff per part, the file read already left out"
+    );
+    // Typing, a second /, Enter and Esc never read git again.
+    for keys in [b"n".as_slice(), b"e", b"\r", b"/", b"\x7f", b"\x1b", b"/"] {
+        let outcome = press(&mut state, keys);
+        assert!(index_requests(&outcome).is_empty(), "{keys:?}");
+        assert!(scans(&outcome.actions).is_empty(), "{keys:?}");
+    }
+}
+
+#[test]
+fn typing_filters_names_at_once_and_lines_as_they_are_read() {
+    let (mut state, request) = searching();
+    typed(&mut state, "needle");
+    // The file read before `/` is indexed already; the rest are still being read.
+    let panel = panel_text(&mut state);
+    assert!(panel.contains("│ Changes  1 file matches"), "{panel}");
+    assert!(panel.contains("/ needle"), "{panel}");
+    assert!(panel.contains("indexing…"), "{panel}");
+    assert!(panel.contains("3 hits"), "{panel}");
+    assert!(!panel.contains("src/main.rs"), "{panel}");
+    assert!(!panel.contains("site: uncommitted"), "{panel}");
+    // The cursor stands at the query's end.
+    let frame = frame_at(&mut state, WIDE);
+    let cursor = frame.cursor.expect("the query line's cursor");
+    assert_eq!(cursor.x, state.hits.changes_panel.x + 1 + 3 + 6);
+
+    answer_index(&mut state, &request);
+    let panel = panel_text(&mut state);
+    assert!(panel.contains("│ Changes  2 files match"), "{panel}");
+    assert!(!panel.contains("indexing…"), "{panel}");
+    let lines: Vec<&str> = panel.lines().collect();
+    let row = |needle: &str| {
+        lines
+            .iter()
+            .position(|line| line.contains(needle))
+            .unwrap_or_else(|| panic!("{needle:?} not in:\n{panel}"))
+    };
+    assert!(
+        lines[row("M src/lib.rs")].trim_end().ends_with("3 hits"),
+        "{panel}"
+    );
+    // The copy's uncommitted sub-group is searched too, under its heading.
+    let heading = row("│    uncommitted");
+    assert!(lines[heading + 1].contains("src/lib.rs"), "{panel}");
+    assert!(lines[heading + 1].trim_end().ends_with("1 hit"), "{panel}");
+    assert!(!panel.contains("src/main.rs"), "{panel}");
+    assert!(
+        !panel.contains("unowned"),
+        "a set with no match is left out:\n{panel}"
+    );
+
+    // Smartcase: an uppercase letter matches its case only.
+    press(&mut state, b"\x15");
+    typed(&mut state, "Needle");
+    let panel = panel_text(&mut state);
+    assert!(panel.contains("1 file matches"), "{panel}");
+    assert!(panel.contains("1 hit"), "{panel}");
+
+    // A path's match shows `name`, with no count; the folder's set comes back for it.
+    press(&mut state, b"\x15");
+    typed(&mut state, "search");
+    let panel = panel_text(&mut state);
+    assert!(panel.contains("1 file matches"), "{panel}");
+    assert!(panel.contains("site: uncommitted"), "{panel}");
+    let page = panel
+        .lines()
+        .find(|line| line.contains("search/page.css"))
+        .expect("page row");
+    assert!(page.trim_end().ends_with("name"), "{page:?}");
+    assert_eq!(
+        selected(&state),
+        (1, 1),
+        "the selection moves to a kept file"
+    );
+
+    // Nothing kept: the list says so and the preview has nothing to show.
+    typed(&mut state, "zzz");
+    let screen = screen_at(&mut state, WIDE);
+    assert!(screen.contains("0 files match"), "{screen}");
+    assert!(screen.contains("no file matches"), "{screen}");
+    assert!(screen.contains("no file matches the search"), "{screen}");
+}
+
+#[test]
+fn esc_clears_the_query_enter_keeps_it_and_slash_edits_it_again() {
+    let (mut state, request) = searching();
+    answer_index(&mut state, &request);
+    typed(&mut state, "needle");
+    assert!(changes_of(&state).filtering());
+    // Esc in the query line clears it: every file shows again, the list has the keys.
+    press(&mut state, b"\x1b");
+    assert!(!changes_of(&state).search.editing);
+    assert!(!changes_of(&state).filtering());
+    assert_eq!(changes_of(&state).focus, ChangesFocus::List);
+    let panel = panel_text(&mut state);
+    assert!(
+        panel.contains("src/main.rs") && panel.contains("index.html"),
+        "{panel}"
+    );
+    assert!(
+        !panel.lines().any(|line| line.starts_with("│ / ")),
+        "the query line is gone:\n{panel}"
+    );
+
+    // Enter keeps the filter; j and k then move over the kept files only.
+    press(&mut state, b"/");
+    typed(&mut state, "needle");
+    press(&mut state, b"\r");
+    assert!(!changes_of(&state).search.editing);
+    assert!(changes_of(&state).filtering());
+    assert_eq!(changes_of(&state).focus, ChangesFocus::List);
+    let panel = panel_text(&mut state);
+    assert!(panel.contains("/ needle"), "{panel}");
+    assert!(panel.contains("j/k match · / edit"), "{panel}");
+    assert!(frame_at(&mut state, WIDE).cursor.is_none());
+    assert_eq!(selected(&state), (0, 0));
+    press(&mut state, b"j");
+    assert_eq!(selected(&state), (0, 2), "src/main.rs is passed over");
+    press(&mut state, b"j");
+    assert_eq!(selected(&state), (0, 2), "the last kept file");
+    press(&mut state, b"k");
+    assert_eq!(selected(&state), (0, 0));
+
+    // `/` again edits the same query.
+    press(&mut state, b"/");
+    assert!(changes_of(&state).search.editing);
+    press(&mut state, b"\x7f");
+    assert_eq!(changes_of(&state).search.query, "needl");
+    // Up and down still move over the kept files while it has the keys; j types.
+    press(&mut state, b"\x1b[B");
+    assert_eq!(selected(&state), (0, 2));
+    press(&mut state, b"j");
+    assert_eq!(changes_of(&state).search.query, "needlj");
+    // Pasted text goes into the query.
+    press(&mut state, b"\x15");
+    press(&mut state, b"\x1b[200~nee\x1b[201~");
+    assert_eq!(changes_of(&state).search.query, "nee");
+
+    // Hiding the panel drops the query, the index and the diffs read.
+    press(&mut state, CTRL_SHIFT_G);
+    assert!(!changes_of(&state).visible);
+    assert!(changes_of(&state).search.query.is_empty());
+    assert!(changes_of(&state).search.index_is_empty());
+    assert!(changes_of(&state).diffs.is_empty());
+}
+
+#[test]
+fn n_and_shift_n_go_through_the_matches_of_every_kept_file_and_round() {
+    let (mut state, request) = searching();
+    answer_index(&mut state, &request);
+    typed(&mut state, "needle");
+    press(&mut state, b"\r");
+    press(&mut state, b"\r");
+    assert_eq!(changes_of(&state).focus, ChangesFocus::Preview);
+    let current = |state: &ClientShellState| changes_of(state).search.current;
+    // Selected under the filter, the file's first match is where the preview starts.
+    assert_eq!(current(&state), Some((0, 0, 2)));
+    press(&mut state, b"n");
+    assert_eq!(current(&state), Some((0, 0, 3)));
+    let to_copy = press(&mut state, b"n");
+    assert_eq!(current(&state), Some((0, 2, 1)));
+    assert_eq!(selected(&state), (0, 2));
+    assert!(diff_paths(&to_copy).is_empty(), "the index read its diff");
+    press(&mut state, b"n");
+    assert_eq!(current(&state), Some((0, 0, 2)), "round to the first");
+    press(&mut state, b"N");
+    assert_eq!(
+        current(&state),
+        Some((0, 2, 1)),
+        "and back round to the last"
+    );
+    // Kitty's report-all-keys shift+n is N too.
+    press(&mut state, b"\x1b[110;2u");
+    assert_eq!(current(&state), Some((0, 0, 3)));
+    // Without a filter, n and p step through the files as before.
+    press(&mut state, b"/");
+    press(&mut state, b"\x1b");
+    press(&mut state, b"\r");
+    assert_eq!(changes_of(&state).focus, ChangesFocus::Preview);
+    let at = selected(&state);
+    press(&mut state, b"n");
+    assert_ne!(selected(&state), at);
+    assert_eq!(current(&state), None);
+}
+
+#[test]
+fn a_selected_file_s_preview_starts_at_its_first_match_marked() {
+    let mut texts: Vec<String> = (0..200).map(|n| format!("plain line {n}")).collect();
+    texts[120] = "here is the 漢字 needle 漢字".into();
+    let mut state = diff_focused(texts);
+    press(&mut state, b"\x1b");
+    // The diff read already is indexed at once; the other files are left being read.
+    assert_eq!(index_requests(&press(&mut state, b"/")).len(), 1);
+    press(&mut state, "\x1b[200~漢字 needle\x1b[201~".as_bytes());
+    assert_eq!(changes_of(&state).search.query, "漢字 needle");
+    let frame = frame_at(&mut state, WIDE);
+    let screen = rows(&frame);
+    let preview = state.hits.changes_preview;
+    // The match's line, the diff's 122nd row, two rows below the top.
+    assert_eq!(changes_of(&state).diff_scroll, 119, "scrolled to the match");
+    assert_eq!(changes_of(&state).diff_target, None, "and that is done");
+    let top = (preview.y + 1) as usize;
+    assert!(screen[top + 2].contains("needle"), "{}", screen.join("\n"));
+    let at = (top..top + 4)
+        .find(|&y| screen[y].contains("needle"))
+        .unwrap_or_else(|| panic!("the match near the top:\n{}", screen.join("\n")));
+    // Each cell of the match is marked, both cells of a wide character too; nothing else.
+    let width = frame.width as usize;
+    let row = &frame.cells[at * width..(at + 1) * width];
+    let palette = &state.config.palette;
+    let mark = crate::protocol::color_to_u32(palette.yellow);
+    let marked: String = row
+        .iter()
+        .filter(|cell| cell.bg == mark)
+        .map(|cell| cell.symbol.as_str())
+        .collect();
+    // A wide character's second cell is its blank continuation, marked with it.
+    assert_eq!(marked, "漢 字  needle", "{:?}", screen[at]);
+    let wide = row.iter().position(|cell| cell.symbol == "漢").unwrap();
+    assert_eq!(row[wide + 1].bg, mark, "the wide character's second cell");
+    assert_ne!(row[wide - 1].bg, mark);
+}
+
+/// A full search over the index at its caps: four sets of 1000 files, each part read to the
+/// 4 MB a diff may have, 4 KB of changed lines a file, 16 MB in all. Run it in release:
+/// `cargo test --release --bin hall changes_search_over_a_capped_index -- --ignored --nocapture`.
+#[test]
+#[ignore = "manual Changes panel search profile"]
+fn changes_search_over_a_capped_index() {
+    let words = [
+        "alpha", "beta", "gamma", "delta", "render", "layout", "Needle", "frame", "buffer",
+    ];
+    let mut sets = Vec::new();
+    for set_index in 0..4 {
+        let mut set = set(
+            &format!("folder:/r/s{set_index}"),
+            None,
+            &format!("s{set_index}: uncommitted"),
+            None,
+        );
+        set.files = (0..1000)
+            .map(|file| file_of(&format!("src/m{set_index}/file_{file}.rs"), false))
+            .collect();
+        sets.push(set);
+    }
+    let (mut state, generation) = opened_with(sets.clone());
+    let slash = press(&mut state, b"/");
+    let request = index_requests(&slash).pop().expect("index request");
+    let mut corpus = 0;
+    let start = std::time::Instant::now();
+    let mut memory = 0;
+    for set in &request.sets {
+        let files: Vec<_> = set
+            .parts
+            .iter()
+            .flat_map(|(_, files)| files)
+            .enumerate()
+            .map(|(n, file)| {
+                let mut lines = vec![(DiffLineKind::Hunk, "@@ -1,50 +1,50 @@".to_owned())];
+                let mut size = 0;
+                let mut k = n;
+                while size < 4096 {
+                    let text: String = (0..10)
+                        .map(|w| words[(k + w * 7) % words.len()])
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    k += 1;
+                    size += text.len() + 1;
+                    let kind = if k % 2 == 0 {
+                        DiffLineKind::Added
+                    } else {
+                        DiffLineKind::Removed
+                    };
+                    lines.push((kind, text));
+                }
+                corpus += size;
+                let refs: Vec<_> = lines.iter().map(|(k, t)| (*k, t.as_str())).collect();
+                let diff = diff_lines(&refs);
+                let index = crate::client::changes::FileIndex::new(&diff);
+                memory += index.size();
+                crate::client::changes::IndexedFile {
+                    path: file.path.clone(),
+                    uncommitted: false,
+                    index,
+                    diff,
+                }
+            })
+            .collect();
+        state.receive_changes_index(generation, &set.set_key, files);
+    }
+    println!(
+        "indexed {} MB of changed lines in {:?}, the index {} MB",
+        corpus >> 20,
+        start.elapsed(),
+        memory >> 20
+    );
+    let corpus = state.changes.search_corpus();
+    let time = |query: &str, narrow: Option<&crate::client::changes::SearchHits>| {
+        let needle = crate::client::changes::Needle::new(query).unwrap();
+        let runs = 10;
+        let start = std::time::Instant::now();
+        let mut found = None;
+        for _ in 0..runs {
+            found = crate::client::changes::search(&corpus, &needle, narrow, &|| false);
+        }
+        (start.elapsed() / runs, found.unwrap())
+    };
+    for query in ["needle", "Needle", "e", "zzzz", "file_99", "render"] {
+        let (full, (_, matched)) = time(query, None);
+        println!("full search {query:?}: {full:?}, {matched} files match");
+    }
+    // A query that extends the last looks only through the files whose lines held that one.
+    let (_, (render, _)) = time("render", None);
+    let (narrowed, (_, matched)) = time("render l", Some(&render));
+    println!("\"render l\" narrowed from \"render\": {narrowed:?}, {matched} files match");
+    let (_, (zz, _)) = time("zz", None);
+    let (narrowed, _) = time("zzz", Some(&zz));
+    println!("\"zzz\" narrowed from \"zz\" (no file): {narrowed:?}");
+    // What a key costs the UI thread when the search is too big for it: the bytes counted, the
+    // search queued for a thread of its own.
+    let keys = "render layout";
+    let start = std::time::Instant::now();
+    let mut queued = 0;
+    for character in keys.chars() {
+        let outcome = press(&mut state, character.to_string().as_bytes());
+        queued += outcome
+            .actions
+            .iter()
+            .filter(|action| matches!(action, ClientShellAction::ChangesSearch(_)))
+            .count();
+    }
+    println!(
+        "a key on the UI thread, typing {keys:?}: {:?}, {queued} of {} searches off it",
+        start.elapsed() / keys.len() as u32,
+        keys.len()
+    );
+}
+
+#[test]
+fn a_search_too_big_for_a_key_runs_off_the_ui_thread_and_only_the_latest_lands() {
+    // One file whose changed lines are past what a key searches itself.
+    let texts: Vec<String> = (0..40_000)
+        .map(|n| format!("line {n} of a long file with a word"))
+        .collect();
+    let mut state = diff_focused(texts);
+    // The other files are read, and hold nothing.
+    for request in index_requests(&press(&mut state, b"/")) {
+        for set in &request.sets {
+            state.receive_changes_index(request.generation, &set.set_key, Vec::new());
+        }
+    }
+    let first = press(&mut state, b"w");
+    let request = first
+        .actions
+        .iter()
+        .find_map(|action| match action {
+            ClientShellAction::ChangesSearch(request) => Some(request.clone()),
+            _ => None,
+        })
+        .expect("the search runs off the UI thread");
+    assert!(changes_of(&state).search.searching);
+    let panel = panel_text(&mut state);
+    assert!(panel.contains("searching…"), "{panel}");
+    // A newer key overtakes it: the older search's hits never land, and it stops.
+    let second = press(&mut state, b"o");
+    let newer = second
+        .actions
+        .iter()
+        .find_map(|action| match action {
+            ClientShellAction::ChangesSearch(request) => Some(request.clone()),
+            _ => None,
+        })
+        .expect("the newer search");
+    let stale = || request.latest.load(std::sync::atomic::Ordering::Relaxed) != request.generation;
+    assert!(stale(), "the older search sees it is overtaken");
+    assert!(
+        crate::client::changes::search(&request.corpus, &request.needle, None, &stale).is_none()
+    );
+    let (hits, matched) =
+        crate::client::changes::search(&request.corpus, &request.needle, None, &|| false).unwrap();
+    assert_eq!(
+        state.receive_changes_search(request.generation, hits, matched),
+        (false, None)
+    );
+    let (hits, matched) = crate::client::changes::search(
+        &newer.corpus,
+        &newer.needle,
+        newer.narrow.as_deref(),
+        &|| false,
+    )
+    .unwrap();
+    assert_eq!(matched, 1);
+    let (repaint, _) = state.receive_changes_search(newer.generation, hits, matched);
+    assert!(repaint);
+    assert!(!changes_of(&state).search.searching);
+    let panel = panel_text(&mut state);
+    assert!(panel.contains("40000 hits"), "{panel}");
+    assert!(!panel.contains("searching…"), "{panel}");
+    // The preview went to the first match once the hits came.
+    assert_eq!(changes_of(&state).search.current, Some((0, 0, 1)));
+}

@@ -219,6 +219,479 @@ pub(crate) struct ChangesDiffRequest {
     pub(crate) file: ChangedFile,
 }
 
+/// A request to read every listed file's diff of the sets at once, for the panel's search: one
+/// `git diff` per part of a set, the files a part lists that are already read left out.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ChangesIndexRequest {
+    pub(crate) generation: u64,
+    pub(crate) sets: Vec<IndexSetRequest>,
+}
+
+/// One set's parts: its commits' source and its copy's (or a folder's one source), each with
+/// the files to read from it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct IndexSetRequest {
+    pub(crate) set_key: String,
+    pub(crate) parts: Vec<(ChangeSource, Vec<ChangedFile>)>,
+}
+
+/// One file read for the search: its diff, for the preview, and its changed lines indexed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct IndexedFile {
+    pub(crate) path: String,
+    pub(crate) uncommitted: bool,
+    pub(crate) diff: FileDiff,
+    pub(crate) index: FileIndex,
+}
+
+/// Reads the sets' diffs on a thread of its own, one set after another, and sends each set's
+/// files to the client loop as it is read, so the search fills in set by set.
+pub(crate) fn spawn_index(
+    request: ChangesIndexRequest,
+    event_tx: tokio::sync::mpsc::Sender<ClientLoopEvent>,
+) {
+    std::thread::spawn(move || {
+        for set in request.sets {
+            let files = index_set(&set);
+            let sent = event_tx.blocking_send(ClientLoopEvent::ChangesIndexed {
+                generation: request.generation,
+                set_key: set.set_key,
+                files,
+            });
+            if sent.is_err() {
+                return;
+            }
+        }
+    });
+}
+
+/// Every file of a set's parts that could be read, its diff and its index.
+pub(crate) fn index_set(set: &IndexSetRequest) -> Vec<IndexedFile> {
+    set.parts
+        .iter()
+        .flat_map(|(source, files)| read_part(source, files))
+        .map(|(file, diff)| IndexedFile {
+            path: file.path.clone(),
+            uncommitted: file.uncommitted,
+            index: FileIndex::new(&diff),
+            diff,
+        })
+        .collect()
+}
+
+/// The diffs of a part's files: its tracked files' from one `git diff` of the whole part, cut at
+/// the bytes and lines one file's diff may have, split at each file's header; then its untracked
+/// files read from disk, each at most as much as one is shown, while the part has not read more
+/// than one diff's cap in all. A file past the cap is left out, its name still searched.
+fn read_part<'a>(
+    source: &ChangeSource,
+    files: &'a [ChangedFile],
+) -> Vec<(&'a ChangedFile, FileDiff)> {
+    let mut read = Vec::new();
+    let mut budget = MAX_DIFF_BYTES;
+    let tracked: Vec<&ChangedFile> = files.iter().filter(|file| !file.untracked).collect();
+    if !tracked.is_empty() {
+        let headers: std::collections::HashMap<String, &ChangedFile> = tracked
+            .iter()
+            .map(|file| (diff_header(file), *file))
+            .collect();
+        let range = source.range();
+        if let Ok((out, truncated)) = git_capped(
+            source.dir(),
+            &["diff", "-M", range.as_str(), "--"],
+            MAX_DIFF_BYTES,
+        ) {
+            budget = budget.saturating_sub(out.len());
+            let text = String::from_utf8_lossy(&out);
+            let sections = split_patch(&text);
+            let last = sections.len().saturating_sub(1);
+            for (at, (header, body)) in sections.into_iter().enumerate() {
+                let Some(file) = headers.get(header) else {
+                    continue;
+                };
+                let mut diff = parse_unified_diff(body);
+                diff.truncated |= truncated && at == last;
+                read.push((*file, diff));
+            }
+        }
+    }
+    if let ChangeSource::Worktree { root, .. } = source {
+        for file in files.iter().filter(|file| file.untracked) {
+            if budget == 0 {
+                break;
+            }
+            let diff = untracked_diff(&root.join(&file.path));
+            let size: usize = diff.lines.iter().map(|line| line.text.len() + 1).sum();
+            budget = budget.saturating_sub(size);
+            read.push((file, diff));
+        }
+    }
+    read
+}
+
+/// A whole patch cut at each `diff --git` line, as (that line, the section it starts). A hunk's
+/// lines all start with a space, `+`, `-` or `\`, so none is taken for a header.
+fn split_patch(text: &str) -> Vec<(&str, &str)> {
+    let mut starts: Vec<usize> = Vec::new();
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        if line.starts_with("diff --git ") {
+            starts.push(at);
+        }
+        at += line.len();
+    }
+    starts
+        .iter()
+        .enumerate()
+        .map(|(index, &start)| {
+            let end = starts.get(index + 1).copied().unwrap_or(text.len());
+            let section = &text[start..end];
+            let header = section.lines().next().unwrap_or_default();
+            (header, section)
+        })
+        .collect()
+}
+
+/// The `diff --git` line git prints for a file: `a/old b/new`, each quoted as git quotes a path
+/// with `core.quotepath=off`, only when it holds a quote, a backslash or a control character.
+fn diff_header(file: &ChangedFile) -> String {
+    let old = file.old_path.as_deref().unwrap_or(&file.path);
+    format!(
+        "diff --git {} {}",
+        quote_path("a/", old),
+        quote_path("b/", &file.path)
+    )
+}
+
+fn quote_path(prefix: &str, path: &str) -> String {
+    let needs = |c: char| c == '"' || c == '\\' || (c as u32) < 0x20 || c == '\u{7f}';
+    if !path.chars().any(needs) {
+        return format!("{prefix}{path}");
+    }
+    let mut out = String::from("\"");
+    out.push_str(prefix);
+    for c in path.chars() {
+        match c {
+            '\u{7}' => out.push_str("\\a"),
+            '\u{8}' => out.push_str("\\b"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\u{b}' => out.push_str("\\v"),
+            '\u{c}' => out.push_str("\\f"),
+            '\r' => out.push_str("\\r"),
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if needs(c) => out.push_str(&format!("\\{:03o}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// One file's changed lines (added and removed, never context or headers), kept for the search:
+/// their text and a lowercased copy, each line followed by a newline, which no query holds, so a
+/// match never runs from one line into the next.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct FileIndex {
+    text: String,
+    folded: String,
+    /// Each changed line's place among the diff's lines, and where it starts in `text` and in
+    /// `folded`.
+    lines: Vec<(usize, usize, usize)>,
+}
+
+impl FileIndex {
+    pub(crate) fn new(diff: &FileDiff) -> Self {
+        let mut index = Self::default();
+        for (at, line) in diff.lines.iter().enumerate() {
+            if !matches!(line.kind, DiffLineKind::Added | DiffLineKind::Removed) {
+                continue;
+            }
+            index.lines.push((at, index.text.len(), index.folded.len()));
+            index.text.push_str(&line.text);
+            index.text.push('\n');
+            fold_into(&line.text, &mut index.folded);
+            index.folded.push('\n');
+        }
+        index
+    }
+
+    /// How many times the needle shows in the changed lines.
+    pub(crate) fn count(&self, needle: &Needle) -> usize {
+        needle
+            .finder
+            .find_iter(self.haystack(needle).as_bytes())
+            .count()
+    }
+
+    /// The diff lines the needle shows in, in order.
+    pub(crate) fn matching_lines(&self, needle: &Needle) -> Vec<usize> {
+        let starts = |&(_, text, folded): &(usize, usize, usize)| {
+            if needle.folded {
+                folded
+            } else {
+                text
+            }
+        };
+        let mut lines: Vec<usize> = Vec::new();
+        for at in needle.finder.find_iter(self.haystack(needle).as_bytes()) {
+            let line = self
+                .lines
+                .partition_point(|entry| starts(entry) <= at)
+                .saturating_sub(1);
+            let Some(&(diff_line, ..)) = self.lines.get(line) else {
+                continue;
+            };
+            if lines.last() != Some(&diff_line) {
+                lines.push(diff_line);
+            }
+        }
+        lines
+    }
+
+    fn haystack(&self, needle: &Needle) -> &str {
+        if needle.folded {
+            &self.folded
+        } else {
+            &self.text
+        }
+    }
+
+    /// The bytes a search for the needle looks through.
+    pub(crate) fn search_bytes(&self, needle: &Needle) -> usize {
+        self.haystack(needle).len()
+    }
+
+    /// The bytes it keeps.
+    #[cfg(test)]
+    pub(crate) fn size(&self) -> usize {
+        self.text.len() + self.folded.len() + self.lines.len() * 3 * std::mem::size_of::<usize>()
+    }
+}
+
+/// What a file of the list has of the query, while a filter is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChangesHit {
+    /// Only its path holds the query (or its lines are not read yet).
+    Name,
+    /// The query shows this many times in its changed lines.
+    Lines(usize),
+}
+
+/// Each listed file's hit, by set and place in it; none for a file the query leaves out.
+pub(crate) type SearchHits = Vec<Vec<Option<ChangesHit>>>;
+
+/// What the search looks through: each listed file's path (and the path it was renamed from)
+/// and its changed lines once read, by set and place in it. Shared with a search running off
+/// the UI thread, so a key never copies the lines.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SearchCorpus {
+    pub(crate) paths: Vec<Vec<(String, Option<String>)>>,
+    pub(crate) index: Vec<Vec<Option<std::sync::Arc<FileIndex>>>>,
+}
+
+impl SearchCorpus {
+    pub(crate) fn file(&self, set: usize, file: usize) -> Option<&FileIndex> {
+        self.index.get(set)?.get(file)?.as_deref()
+    }
+
+    /// The bytes a search looks through: every read file's lines, or with `narrow` (the hits
+    /// of a query this one extends), only those of the files whose lines held that one.
+    pub(crate) fn search_bytes(&self, needle: &Needle, narrow: Option<&SearchHits>) -> usize {
+        self.index
+            .iter()
+            .enumerate()
+            .flat_map(|(set, row)| row.iter().enumerate().map(move |(file, f)| (set, file, f)))
+            .filter(|&(set, file, _)| had_lines(narrow, set, file))
+            .filter_map(|(_, _, index)| index.as_ref())
+            .map(|index| index.search_bytes(needle))
+            .sum()
+    }
+}
+
+/// Whether a file's lines can hold a query whose prefix's hits are `narrow`: only when they
+/// held the prefix. Without `narrow`, every file's can.
+fn had_lines(narrow: Option<&SearchHits>, set: usize, file: usize) -> bool {
+    narrow.is_none_or(|hits| {
+        matches!(
+            hits.get(set)
+                .and_then(|row| row.get(file))
+                .copied()
+                .flatten(),
+            Some(ChangesHit::Lines(_))
+        )
+    })
+}
+
+/// Every file's hit for the needle, and how many files it keeps. A file's lines are counted
+/// first; a file whose lines hold none is kept when its path holds it. `narrow`, the hits of a
+/// query this one extends, leaves out the lines of every file that did not hold that one.
+/// `cancelled` is asked between files, so a search no longer wanted stops early.
+pub(crate) fn search(
+    corpus: &SearchCorpus,
+    needle: &Needle,
+    narrow: Option<&SearchHits>,
+    cancelled: &dyn Fn() -> bool,
+) -> Option<(SearchHits, usize)> {
+    let mut hits = Vec::with_capacity(corpus.paths.len());
+    let mut matched = 0;
+    for (set, paths) in corpus.paths.iter().enumerate() {
+        if cancelled() {
+            return None;
+        }
+        let mut row = Vec::with_capacity(paths.len());
+        for (file, (path, old_path)) in paths.iter().enumerate() {
+            let lines = match corpus.file(set, file) {
+                Some(index) if had_lines(narrow, set, file) => index.count(needle),
+                _ => 0,
+            };
+            let hit = if lines > 0 {
+                Some(ChangesHit::Lines(lines))
+            } else if needle.in_path(path)
+                || old_path.as_deref().is_some_and(|old| needle.in_path(old))
+            {
+                Some(ChangesHit::Name)
+            } else {
+                None
+            };
+            matched += usize::from(hit.is_some());
+            row.push(hit);
+        }
+        hits.push(row);
+    }
+    Some((hits, matched))
+}
+
+/// A search too big to run between two keys, for a thread of its own.
+#[derive(Debug, Clone)]
+pub(crate) struct ChangesSearchRequest {
+    /// The search's own generation: a result of an older one is dropped, and one running
+    /// stops once `latest` has moved past it.
+    pub(crate) generation: u64,
+    pub(crate) latest: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    pub(crate) corpus: std::sync::Arc<SearchCorpus>,
+    pub(crate) needle: Needle,
+    pub(crate) narrow: Option<std::sync::Arc<SearchHits>>,
+}
+
+/// Runs a search on a thread of its own and sends its hits to the client loop, unless a newer
+/// search took its place meanwhile.
+pub(crate) fn spawn_search(
+    request: ChangesSearchRequest,
+    event_tx: tokio::sync::mpsc::Sender<ClientLoopEvent>,
+) {
+    std::thread::spawn(move || {
+        let stale =
+            || request.latest.load(std::sync::atomic::Ordering::Relaxed) != request.generation;
+        let Some((hits, matched)) = search(
+            &request.corpus,
+            &request.needle,
+            request.narrow.as_deref(),
+            &stale,
+        ) else {
+            return;
+        };
+        let _ = event_tx.blocking_send(ClientLoopEvent::ChangesSearched {
+            generation: request.generation,
+            hits: Box::new(hits),
+            matched,
+        });
+    });
+}
+
+/// Lowercases `text` onto `out` character by character, the same way for a line and a query,
+/// so a match in the one is a match in the other.
+fn fold_into(text: &str, out: &mut String) {
+    if text.is_ascii() {
+        out.extend(
+            text.bytes()
+                .map(|byte| char::from(byte.to_ascii_lowercase())),
+        );
+    } else {
+        out.extend(text.chars().flat_map(char::to_lowercase));
+    }
+}
+
+/// A search query, as the panel matches it: a plain substring, any case unless it holds an
+/// uppercase letter (smartcase).
+#[derive(Debug, Clone)]
+pub(crate) struct Needle {
+    query: String,
+    /// It matches any case: the query and what it is matched in are lowercased.
+    folded: bool,
+    finder: memchr::memmem::Finder<'static>,
+}
+
+impl Needle {
+    /// None for an empty query, which matches nothing.
+    pub(crate) fn new(query: &str) -> Option<Self> {
+        if query.is_empty() {
+            return None;
+        }
+        let folded = !query.chars().any(char::is_uppercase);
+        let mut text = String::new();
+        if folded {
+            fold_into(query, &mut text);
+        } else {
+            text.push_str(query);
+        }
+        Some(Self {
+            finder: memchr::memmem::Finder::new(text.as_bytes()).into_owned(),
+            query: query.to_owned(),
+            folded,
+        })
+    }
+
+    pub(crate) fn query(&self) -> &str {
+        &self.query
+    }
+
+    /// Whether it shows in a file's path.
+    pub(crate) fn in_path(&self, path: &str) -> bool {
+        if self.folded {
+            let mut folded = String::with_capacity(path.len());
+            fold_into(path, &mut folded);
+            self.finder.find(folded.as_bytes()).is_some()
+        } else {
+            self.finder.find(path.as_bytes()).is_some()
+        }
+    }
+
+    /// Where it shows in one line, as byte ranges of the line itself, in order.
+    pub(crate) fn ranges(&self, text: &str) -> Vec<std::ops::Range<usize>> {
+        if !self.folded || text.is_ascii() {
+            let haystack = if self.folded {
+                std::borrow::Cow::Owned(text.to_ascii_lowercase())
+            } else {
+                std::borrow::Cow::Borrowed(text)
+            };
+            let len = self.finder.needle().len();
+            return self
+                .finder
+                .find_iter(haystack.as_bytes())
+                .map(|at| at..at + len)
+                .collect();
+        }
+        // Lowercasing can change a character's length: each folded byte keeps the start and
+        // the end of the character it came from.
+        let mut folded = String::with_capacity(text.len());
+        let mut origin: Vec<(usize, usize)> = Vec::with_capacity(text.len());
+        for (at, character) in text.char_indices() {
+            let end = at + character.len_utf8();
+            for lower in character.to_lowercase() {
+                folded.push(lower);
+                origin.resize(folded.len(), (at, end));
+            }
+        }
+        let len = self.finder.needle().len();
+        self.finder
+            .find_iter(folded.as_bytes())
+            .map(|at| origin[at].0..origin[at + len - 1].1)
+            .collect()
+    }
+}
+
 /// Runs the scan on a thread of its own and sends its sets to the client loop.
 pub(crate) fn spawn_scan(
     request: ChangesScanRequest,
@@ -1746,5 +2219,186 @@ mod tests {
             read_untracked(&plain, MAX_UNTRACKED_BYTES),
             Untracked::Special(Special::Directory)
         ));
+    }
+
+    // The search: the matcher and the index.
+
+    fn line(kind: DiffLineKind, text: &str) -> DiffLine {
+        DiffLine {
+            kind,
+            old: None,
+            new: None,
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn the_needle_is_smartcase_and_a_plain_substring() {
+        let any = Needle::new("needle").unwrap();
+        assert!(any.in_path("src/NeedLe.rs"));
+        assert_eq!(any.ranges("a Needle and a NEEDLE"), vec![2..8, 15..21]);
+        let exact = Needle::new("Needle").unwrap();
+        assert!(!exact.in_path("src/needle.rs"));
+        assert_eq!(exact.ranges("a Needle and a NEEDLE"), vec![2..8]);
+        // No regex: a dot is a dot.
+        let dot = Needle::new("a.b").unwrap();
+        assert_eq!(dot.ranges("axb a.b"), vec![4..7]);
+        assert!(Needle::new("").is_none());
+        // Lowercasing that changes a character's length still marks the line's own bytes:
+        // `İ` lowercases to two characters, three bytes for its two.
+        let dotted = Needle::new("i̇stanbul").unwrap();
+        let text = "to İSTANBUL now";
+        let ranges = dotted.ranges(text);
+        assert_eq!(ranges.len(), 1);
+        assert_eq!(&text[ranges[0].clone()], "İSTANBUL");
+        let wide = Needle::new("漢字 x").unwrap();
+        assert_eq!(wide.ranges("a 漢字 X b"), vec![2..10]);
+    }
+
+    #[test]
+    fn the_index_holds_added_and_removed_lines_only() {
+        let diff = FileDiff {
+            lines: vec![
+                line(DiffLineKind::Hunk, "@@ -1,3 +1,3 @@ fn needle()"),
+                line(DiffLineKind::Context, "needle in context"),
+                line(DiffLineKind::Removed, "old needle"),
+                line(DiffLineKind::Added, "Needle, needle"),
+                line(DiffLineKind::Note, "\\ needle"),
+                line(DiffLineKind::Added, "nothing"),
+                line(DiffLineKind::Added, "needle"),
+            ],
+            ..FileDiff::default()
+        };
+        let index = FileIndex::new(&diff);
+        let any = Needle::new("needle").unwrap();
+        assert_eq!(index.count(&any), 4);
+        assert_eq!(index.matching_lines(&any), vec![2, 3, 6]);
+        let exact = Needle::new("Needle").unwrap();
+        assert_eq!(index.count(&exact), 1);
+        assert_eq!(index.matching_lines(&exact), vec![3]);
+        // A match never runs from one line into the next.
+        assert_eq!(index.count(&Needle::new("needlenothing").unwrap()), 0);
+        assert_eq!(index.count(&Needle::new("context").unwrap()), 0);
+        assert!(index.size() > 0);
+    }
+
+    #[test]
+    fn a_path_is_quoted_in_its_diff_header_as_git_quotes_it() {
+        let file = |path: &str, old: Option<&str>| ChangedFile {
+            path: path.into(),
+            old_path: old.map(Into::into),
+            status: 'M',
+            added: None,
+            removed: None,
+            untracked: false,
+            uncommitted: false,
+            special: None,
+        };
+        assert_eq!(
+            diff_header(&file("src/a b.rs", None)),
+            "diff --git a/src/a b.rs b/src/a b.rs"
+        );
+        assert_eq!(
+            diff_header(&file("new.rs", Some("old.rs"))),
+            "diff --git a/old.rs b/new.rs"
+        );
+        assert_eq!(
+            diff_header(&file("with\ttab \"q\"\\.txt", None)),
+            "diff --git \"a/with\\ttab \\\"q\\\"\\\\.txt\" \"b/with\\ttab \\\"q\\\"\\\\.txt\""
+        );
+        assert_eq!(
+            diff_header(&file("bell\u{7}\u{1}.txt", None)),
+            "diff --git \"a/bell\\a\\001.txt\" \"b/bell\\a\\001.txt\""
+        );
+        assert_eq!(
+            diff_header(&file("ünï.rs", None)),
+            "diff --git a/ünï.rs b/ünï.rs"
+        );
+    }
+
+    /// The index request a set makes: its commits' files from its source, its copy's from the
+    /// copy.
+    fn index_request_of(set: &ChangeSet) -> IndexSetRequest {
+        let (commits, copy): (Vec<_>, Vec<_>) = set
+            .files
+            .iter()
+            .cloned()
+            .partition(|file| !file.uncommitted);
+        let mut parts = vec![(set.source.clone(), commits)];
+        if let Some(source) = &set.copy {
+            parts.push((source.clone(), copy));
+        }
+        IndexSetRequest {
+            set_key: set.key.clone(),
+            parts,
+        }
+    }
+
+    #[test]
+    fn a_set_s_files_are_read_in_one_diff_a_part_as_each_reads_alone() {
+        let base = fixture("index");
+        let repo = repo(&base.0);
+        let copy = errand_copy(&base.0, &repo, "feat/x");
+        write(&copy, "src/lib.rs", b"one\nNEEDLE two\nthree\n");
+        run(&copy, &["mv", "old_name.txt", "new_name.txt"]);
+        write(&copy, "new_name.txt", b"alpha\nbeta needle\ngamma\ndelta\n");
+        write(&copy, "with\ttab.txt", b"a needle\n");
+        write(&copy, "logo.bin", b"\0\0needle");
+        run(&copy, &["add", "."]);
+        run(&copy, &["commit", "--quiet", "-m", "work"]);
+        // Not committed: an edit, an untracked file, and a context line that holds the word.
+        write(
+            &copy,
+            "src/lib.rs",
+            b"one\nNEEDLE two\nthree\nfour needle\n",
+        );
+        write(&copy, "draft.md", b"needle\nneedle again\n");
+        let mut source = errand(&repo, "feat/x");
+        source.copy = Some(copy.clone());
+        let sets = scan(&ChangesScanRequest {
+            errands: vec![source],
+            ..ChangesScanRequest::default()
+        });
+        let set = &sets[0];
+        let read = index_set(&index_request_of(set));
+        let listed: Vec<_> = set
+            .files
+            .iter()
+            .map(|f| (f.path.as_str(), f.uncommitted))
+            .collect();
+        let indexed: Vec<_> = read
+            .iter()
+            .map(|f| (f.path.as_str(), f.uncommitted))
+            .collect();
+        let mut sorted = indexed.clone();
+        sorted.sort();
+        let mut expected = listed.clone();
+        expected.sort();
+        assert_eq!(sorted, expected, "every listed file is read: {listed:?}");
+        // Each file's diff is the one it reads alone, so the preview shows what is indexed.
+        for file in &set.files {
+            let alone = diff_of(set, file);
+            let together = read
+                .iter()
+                .find(|f| f.path == file.path && f.uncommitted == file.uncommitted)
+                .unwrap();
+            assert_eq!(together.diff, alone, "{}", file.path);
+            assert_eq!(together.index, FileIndex::new(&alone), "{}", file.path);
+        }
+        let needle = Needle::new("needle").unwrap();
+        let count = |path: &str, uncommitted: bool| {
+            read.iter()
+                .find(|f| f.path == path && f.uncommitted == uncommitted)
+                .map(|f| f.index.count(&needle))
+                .unwrap()
+        };
+        assert_eq!(count("src/lib.rs", false), 1, "NEEDLE, any case");
+        // The uncommitted edit's context line `NEEDLE two` does not count.
+        assert_eq!(count("src/lib.rs", true), 1);
+        assert_eq!(count("new_name.txt", false), 1);
+        assert_eq!(count("with\ttab.txt", false), 1);
+        assert_eq!(count("logo.bin", false), 0);
+        assert_eq!(count("draft.md", true), 2);
+        assert!(!repo.join(".git/index.lock").exists());
     }
 }
