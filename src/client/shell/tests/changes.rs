@@ -515,6 +515,21 @@ fn a_scan_passes_each_errand_s_copy_and_keeps_a_landed_one_that_has_a_copy() {
             ("loose", Some(PathBuf::from("/r/site.worktrees/loose"))),
         ]
     );
+    let landed: Vec<_> = request
+        .errands
+        .iter()
+        .map(|errand| (errand.id.as_str(), errand.landed))
+        .collect();
+    assert_eq!(
+        landed,
+        vec![
+            ("bertil-probe", false),
+            ("ansel-fix", false),
+            ("ansel-landed", true),
+            ("loose", false),
+        ],
+        "the scan is told which errands landed"
+    );
 }
 
 /// The Changes view opened on `sets`; returns it with its scan's generation.

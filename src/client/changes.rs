@@ -56,6 +56,9 @@ pub(crate) struct ErrandSource {
     /// The errand's worktree, whose uncommitted edits show under its commits; none when the
     /// listing names none.
     pub(crate) copy: Option<PathBuf>,
+    /// The listing says the branch has landed (on its base, the holding's default or a
+    /// long-lived branch): its commits are not shown, only its copy's uncommitted edits.
+    pub(crate) landed: bool,
 }
 
 /// Where a set's diff comes from.
@@ -278,7 +281,8 @@ pub(crate) fn scan(request: &ChangesScanRequest) -> Vec<ChangeSet> {
 }
 
 /// An errand's set: its branch's commits since it forked off its base, then its copy's
-/// uncommitted edits, each part sorted by path. A set with neither is none.
+/// uncommitted edits, each part sorted by path. A set with neither is none. A landed errand has
+/// no commits to show, wherever it landed, so only its copy's edits count.
 fn errand_set(errand: &ErrandSource) -> Option<ChangeSet> {
     let repo = &errand.repo;
     let source = ChangeSource::Branch {
@@ -286,7 +290,11 @@ fn errand_set(errand: &ErrandSource) -> Option<ChangeSet> {
         base: errand.base.clone(),
         branch: errand.branch.clone(),
     };
-    let (commits, mut files) = branch_files(errand, &source).unwrap_or_default();
+    let (commits, mut files) = if errand.landed {
+        (0, Vec::new())
+    } else {
+        branch_files(errand, &source).unwrap_or_default()
+    };
     // A copy that is gone, or no repository, leaves the commits alone.
     let copy = errand
         .copy
@@ -1227,6 +1235,7 @@ mod tests {
             branch: branch.into(),
             base: "main".into(),
             copy: None,
+            landed: false,
         }
     }
 
@@ -1553,6 +1562,66 @@ mod tests {
         assert_eq!(sets[0].files.len(), 1);
         assert!(sets[0].files[0].uncommitted);
         assert_eq!(sets[0].files[0].removed, Some(2));
+    }
+
+    #[test]
+    fn a_landed_errand_shows_no_commits_even_off_its_base_only_its_copy_s_edits() {
+        // The review's repro: `fix/mend-a` forks off `feat/a`, then lands on main by a
+        // fast-forward, while `feat/a` (its `base=`) never receives it.
+        let base = fixture("landed-off-base");
+        let repo = repo(&base.0);
+        run(&repo, &["checkout", "--quiet", "-b", "feat/a"]);
+        write(&repo, "lib.txt", b"a\n");
+        run(&repo, &["add", "."]);
+        run(&repo, &["commit", "--quiet", "-m", "feat a"]);
+        let copy = errand_copy(&base.0, &repo, "fix/mend-a");
+        write(&copy, "lib.txt", b"a\nmend\n");
+        run(&copy, &["commit", "--quiet", "-am", "mend a"]);
+        run(&repo, &["checkout", "--quiet", "main"]);
+        run(&repo, &["merge", "--quiet", "--ff-only", "fix/mend-a"]);
+
+        let mut source = errand(&repo, "fix/mend-a");
+        source.id = "mend-a".into();
+        source.base = "feat/a".into();
+        source.copy = Some(copy.clone());
+        source.landed = true;
+        let request = ChangesScanRequest {
+            errands: vec![source.clone()],
+            folders: vec![copy.clone()],
+            exclude: vec![copy.clone()],
+            ..ChangesScanRequest::default()
+        };
+        assert!(
+            scan(&request).is_empty(),
+            "landed and its copy clean: no set"
+        );
+        // Unlanded, the same branch is one commit ahead of `feat/a`: only `landed` hides it.
+        source.landed = false;
+        let unlanded = scan(&ChangesScanRequest {
+            errands: vec![source],
+            ..ChangesScanRequest::default()
+        });
+        assert_eq!(unlanded[0].label, "holding: mend-a, 1 commit");
+
+        // A landed errand whose copy is dirty shows only that copy's edits.
+        write(&copy, "lib.txt", b"a\nmend\nmore\n");
+        let sets = scan(&request);
+        assert_eq!(sets.len(), 1, "{sets:?}");
+        let set = &sets[0];
+        assert_eq!(set.label, "holding: mend-a, uncommitted");
+        let listed: Vec<_> = set
+            .files
+            .iter()
+            .map(|f| (f.path.as_str(), f.uncommitted, f.added, f.removed))
+            .collect();
+        assert_eq!(listed, vec![("lib.txt", true, Some(1), Some(0))]);
+        let added: Vec<_> = diff_of(set, &set.files[0])
+            .lines
+            .iter()
+            .filter(|l| l.kind == DiffLineKind::Added)
+            .map(|l| l.text.clone())
+            .collect();
+        assert_eq!(added, vec!["more"]);
     }
 
     #[test]

@@ -171,6 +171,7 @@ pub(crate) fn changes_scan_request(
                     branch: branch.clone(),
                     base: base.clone(),
                     copy,
+                    landed: work.landed,
                 },
             ));
         }

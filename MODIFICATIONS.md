@@ -284,4 +284,4 @@ Hall is a modified version of herdr v0.9.0 (commit b99002ac99b09e00b4ca692436cb1
 | `src/server/client_commands.rs` | The client's lane takes `pane.list` (read only), so the Changes view reads each pane's working directory as it is now; a client facing an older server uses its snapshot. |
 | `tests/fixtures/endpoint-method-shapes-v1.json` | The shape digest of `pane.list`, newly advertised on the client's lane; every existing method's shape is unchanged. |
 | `docs/next/website/src/data/config-reference.json` | `keys.changes`. |
-| `docs/next/website/src/content/docs/keyboard.mdx` | The Changes view: what it lists (an errand's uncommitted edits under its commits, untracked symlinks, repositories and directories), its keys, its narrow layouts, long lines wrapped. |
+| `docs/next/website/src/content/docs/keyboard.mdx` | The Changes view: what it lists (an errand's uncommitted edits under its commits, untracked symlinks, repositories and directories), its keys, its narrow layouts, long lines wrapped; a landed errand shows only its worktree's uncommitted edits. |
