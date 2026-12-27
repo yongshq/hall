@@ -29,6 +29,9 @@ pub(crate) const MAX_DIFF_LINES: usize = 20_000;
 const MAX_LIST_BYTES: usize = 16 << 20;
 /// The largest untracked file shown line by line; a larger one is listed, its body not read.
 const MAX_UNTRACKED_BYTES: u64 = 1 << 20;
+/// The most bytes one part of a set (its commits, or its copy) reads for the search in all:
+/// its `git diff`, the files read alone after that diff's cut, and its untracked files.
+const MAX_PART_BYTES: usize = 8 * MAX_DIFF_BYTES;
 
 /// What one scan looks at, built on the UI thread from the listing and the panes.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -280,53 +283,83 @@ pub(crate) fn index_set(set: &IndexSetRequest) -> Vec<IndexedFile> {
 }
 
 /// The diffs of a part's files: its tracked files' from one `git diff` of the whole part, cut at
-/// the bytes and lines one file's diff may have, split at each file's header; then its untracked
-/// files read from disk, each at most as much as one is shown, while the part has not read more
-/// than one diff's cap in all. A file past the cap is left out, its name still searched.
+/// the bytes one file's diff may have, split at each file's header. When that diff is cut, each
+/// file it did not show whole is read alone, under its own cap, as the preview reads it. Then
+/// its untracked files are read from disk, each at most as much as one is shown. A part reads
+/// no more than `MAX_PART_BYTES` in all: a file past that is left out, its name still searched,
+/// and the panel counts it as not searched.
 fn read_part<'a>(
     source: &ChangeSource,
     files: &'a [ChangedFile],
 ) -> Vec<(&'a ChangedFile, FileDiff)> {
     let mut read = Vec::new();
-    let mut budget = MAX_DIFF_BYTES;
+    let mut spent = 0;
     let tracked: Vec<&ChangedFile> = files.iter().filter(|file| !file.untracked).collect();
     if !tracked.is_empty() {
-        let headers: std::collections::HashMap<String, &ChangedFile> = tracked
+        let headers: std::collections::HashMap<String, usize> = tracked
             .iter()
-            .map(|file| (diff_header(file), *file))
+            .enumerate()
+            .map(|(at, file)| (diff_header(file), at))
             .collect();
         let range = source.range();
+        // The prefixes are pinned, so each section's header is the one `diff_header` builds
+        // whatever `diff.noprefix`, `diff.mnemonicPrefix` or `diff.srcPrefix` say.
         if let Ok((out, truncated)) = git_capped(
             source.dir(),
-            &["diff", "-M", range.as_str(), "--"],
+            &[
+                "diff",
+                "-M",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
+                range.as_str(),
+                "--",
+            ],
             MAX_DIFF_BYTES,
         ) {
-            budget = budget.saturating_sub(out.len());
+            spent += out.len();
             let text = String::from_utf8_lossy(&out);
             let sections = split_patch(&text);
             let last = sections.len().saturating_sub(1);
+            let mut whole = vec![false; tracked.len()];
             for (at, (header, body)) in sections.into_iter().enumerate() {
-                let Some(file) = headers.get(header) else {
+                let Some(&file) = headers.get(header) else {
                     continue;
                 };
-                let mut diff = parse_unified_diff(body);
-                diff.truncated |= truncated && at == last;
-                read.push((*file, diff));
+                // The section the cut fell in is read again alone, below.
+                if truncated && at == last {
+                    continue;
+                }
+                whole[file] = true;
+                read.push((tracked[file], parse_unified_diff(body)));
+            }
+            if truncated {
+                for (&file, _) in tracked.iter().zip(&whole).filter(|(_, whole)| !**whole) {
+                    if spent >= MAX_PART_BYTES {
+                        break;
+                    }
+                    let diff = tracked_diff(source, file);
+                    spent += diff_bytes(&diff);
+                    read.push((file, diff));
+                }
             }
         }
     }
     if let ChangeSource::Worktree { root, .. } = source {
         for file in files.iter().filter(|file| file.untracked) {
-            if budget == 0 {
+            if spent >= MAX_PART_BYTES {
                 break;
             }
             let diff = untracked_diff(&root.join(&file.path));
-            let size: usize = diff.lines.iter().map(|line| line.text.len() + 1).sum();
-            budget = budget.saturating_sub(size);
+            spent += diff_bytes(&diff);
             read.push((file, diff));
         }
     }
     read
+}
+
+/// About the bytes a diff's lines hold.
+fn diff_bytes(diff: &FileDiff) -> usize {
+    diff.lines.iter().map(|line| line.text.len() + 1).sum()
 }
 
 /// A whole patch cut at each `diff --git` line, as (that line, the section it starts). A hunk's
@@ -527,7 +560,7 @@ fn had_lines(narrow: Option<&SearchHits>, set: usize, file: usize) -> bool {
 /// Every file's hit for the needle, and how many files it keeps. A file's lines are counted
 /// first; a file whose lines hold none is kept when its path holds it. `narrow`, the hits of a
 /// query this one extends, leaves out the lines of every file that did not hold that one.
-/// `cancelled` is asked between files, so a search no longer wanted stops early.
+/// `cancelled` is asked before each file, so a search no longer wanted stops early.
 pub(crate) fn search(
     corpus: &SearchCorpus,
     needle: &Needle,
@@ -537,11 +570,11 @@ pub(crate) fn search(
     let mut hits = Vec::with_capacity(corpus.paths.len());
     let mut matched = 0;
     for (set, paths) in corpus.paths.iter().enumerate() {
-        if cancelled() {
-            return None;
-        }
         let mut row = Vec::with_capacity(paths.len());
         for (file, (path, old_path)) in paths.iter().enumerate() {
+            if cancelled() {
+                return None;
+            }
             let lines = match corpus.file(set, file) {
                 Some(index) if had_lines(narrow, set, file) => index.count(needle),
                 _ => 0,
@@ -563,6 +596,41 @@ pub(crate) fn search(
     Some((hits, matched))
 }
 
+/// The hits to show while a search runs off the UI thread: every file whose path holds the
+/// needle, cheap enough for a key, and the files whose lines held a query `keep` was for
+/// (one this needle extends or shortens, so they likely hold it too), until the full hits come.
+pub(crate) fn name_hits(
+    corpus: &SearchCorpus,
+    needle: &Needle,
+    keep: Option<&SearchHits>,
+) -> (SearchHits, usize) {
+    let mut matched = 0;
+    let hits = corpus
+        .paths
+        .iter()
+        .enumerate()
+        .map(|(set, paths)| {
+            paths
+                .iter()
+                .enumerate()
+                .map(|(file, (path, old_path))| {
+                    let kept = keep
+                        .and_then(|hits| hits.get(set)?.get(file).copied().flatten())
+                        .filter(|hit| matches!(hit, ChangesHit::Lines(_)));
+                    let hit = kept.or_else(|| {
+                        (needle.in_path(path)
+                            || old_path.as_deref().is_some_and(|old| needle.in_path(old)))
+                        .then_some(ChangesHit::Name)
+                    });
+                    matched += usize::from(hit.is_some());
+                    hit
+                })
+                .collect()
+        })
+        .collect();
+    (hits, matched)
+}
+
 /// A search too big to run between two keys, for a thread of its own.
 #[derive(Debug, Clone)]
 pub(crate) struct ChangesSearchRequest {
@@ -575,28 +643,82 @@ pub(crate) struct ChangesSearchRequest {
     pub(crate) narrow: Option<std::sync::Arc<SearchHits>>,
 }
 
-/// Runs a search on a thread of its own and sends its hits to the client loop, unless a newer
-/// search took its place meanwhile.
+/// The searches waiting for the one thread that runs them: only the latest waits, and whether
+/// that thread is running.
+#[derive(Default)]
+struct SearchQueue {
+    next: Option<(
+        ChangesSearchRequest,
+        tokio::sync::mpsc::Sender<ClientLoopEvent>,
+    )>,
+    running: bool,
+}
+
+static SEARCH_QUEUE: std::sync::Mutex<SearchQueue> = std::sync::Mutex::new(SearchQueue {
+    next: None,
+    running: false,
+});
+
+/// Runs a search off the UI thread and sends its hits to the client loop, unless a newer
+/// search took its place meanwhile. One thread runs the searches, one after another: a search
+/// queued while another runs takes the place of any still waiting, and the running one, now
+/// overtaken, stops at its next file. Fast typing so never piles up threads.
 pub(crate) fn spawn_search(
     request: ChangesSearchRequest,
     event_tx: tokio::sync::mpsc::Sender<ClientLoopEvent>,
 ) {
-    std::thread::spawn(move || {
-        let stale =
-            || request.latest.load(std::sync::atomic::Ordering::Relaxed) != request.generation;
-        let Some((hits, matched)) = search(
-            &request.corpus,
-            &request.needle,
-            request.narrow.as_deref(),
-            &stale,
-        ) else {
+    let mut queue = SEARCH_QUEUE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    queue.next = Some((request, event_tx));
+    if queue.running {
+        return;
+    }
+    queue.running = true;
+    let spawned = std::thread::Builder::new()
+        .name("hall-changes-search".into())
+        .spawn(run_searches);
+    if spawned.is_err() {
+        queue.running = false;
+        queue.next = None;
+    }
+}
+
+/// The search thread: the latest search queued, until none is left.
+fn run_searches() {
+    loop {
+        let next = {
+            let mut queue = SEARCH_QUEUE
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let next = queue.next.take();
+            queue.running = next.is_some();
+            next
+        };
+        let Some((request, event_tx)) = next else {
             return;
         };
-        let _ = event_tx.blocking_send(ClientLoopEvent::ChangesSearched {
-            generation: request.generation,
-            hits: Box::new(hits),
-            matched,
-        });
+        run_search(&request, &event_tx);
+    }
+}
+
+fn run_search(
+    request: &ChangesSearchRequest,
+    event_tx: &tokio::sync::mpsc::Sender<ClientLoopEvent>,
+) {
+    let stale = || request.latest.load(std::sync::atomic::Ordering::Relaxed) != request.generation;
+    let Some((hits, matched)) = search(
+        &request.corpus,
+        &request.needle,
+        request.narrow.as_deref(),
+        &stale,
+    ) else {
+        return;
+    };
+    let _ = event_tx.blocking_send(ClientLoopEvent::ChangesSearched {
+        generation: request.generation,
+        hits: Box::new(hits),
+        matched,
     });
 }
 
@@ -987,13 +1109,18 @@ pub(crate) fn load_diff(request: &ChangesDiffRequest) -> FileDiff {
             return untracked_diff(&root.join(&file.path));
         }
     }
-    let range = request.source.range();
+    tracked_diff(&request.source, file)
+}
+
+/// A tracked file's diff, read alone under one diff's cap.
+fn tracked_diff(source: &ChangeSource, file: &ChangedFile) -> FileDiff {
+    let range = source.range();
     let mut args = vec!["diff", "-M", range.as_str(), "--"];
     if let Some(old_path) = file.old_path.as_deref() {
         args.push(old_path);
     }
     args.push(file.path.as_str());
-    match git_capped(request.source.dir(), &args, MAX_DIFF_BYTES) {
+    match git_capped(source.dir(), &args, MAX_DIFF_BYTES) {
         Ok((out, truncated)) => {
             let mut diff = parse_unified_diff(&String::from_utf8_lossy(&out));
             diff.truncated |= truncated;
@@ -2400,5 +2527,147 @@ mod tests {
         assert_eq!(count("logo.bin", false), 0);
         assert_eq!(count("draft.md", true), 2);
         assert!(!repo.join(".git/index.lock").exists());
+    }
+
+    /// How many times "needle" shows in each file read for a set, by path and whether it is
+    /// uncommitted.
+    fn needles(read: &[IndexedFile]) -> Vec<(String, bool, usize)> {
+        let needle = Needle::new("needle").unwrap();
+        let mut counts: Vec<_> = read
+            .iter()
+            .map(|f| (f.path.clone(), f.uncommitted, f.index.count(&needle)))
+            .collect();
+        counts.sort();
+        counts
+    }
+
+    #[test]
+    fn a_set_s_lines_are_read_whatever_prefixes_the_diff_config_asks_for() {
+        let configs: [&[(&str, &str)]; 4] = [
+            &[("diff.noprefix", "true")],
+            &[("diff.mnemonicPrefix", "true")],
+            &[("diff.noprefix", "true"), ("diff.mnemonicPrefix", "true")],
+            &[("diff.srcPrefix", "x/"), ("diff.dstPrefix", "y/")],
+        ];
+        for config in configs {
+            let base = fixture("prefix");
+            let repo = repo(&base.0);
+            let copy = errand_copy(&base.0, &repo, "feat/x");
+            // The copy's config is the repository's: both parts read under it.
+            for (key, value) in config {
+                run(&copy, &["config", key, value]);
+            }
+            write(&copy, "src/lib.rs", b"one\nneedle two\nthree\n");
+            run(&copy, &["commit", "--quiet", "-am", "work"]);
+            write(&copy, "gone.txt", b"bye\nneedle\n");
+            let mut source = errand(&repo, "feat/x");
+            source.copy = Some(copy.clone());
+            let sets = scan(&ChangesScanRequest {
+                errands: vec![source],
+                ..ChangesScanRequest::default()
+            });
+            let read = index_set(&index_request_of(&sets[0]));
+            assert_eq!(
+                needles(&read),
+                vec![
+                    ("gone.txt".to_owned(), true, 1),
+                    ("src/lib.rs".to_owned(), false, 1),
+                ],
+                "{config:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_files_after_a_part_s_cut_are_read_alone_and_searched() {
+        let base = fixture("part-cut");
+        let repo = repo(&base.0);
+        write(&repo, "a_big.txt", b"small\n");
+        write(&repo, "b_after.txt", b"plain\n");
+        run(&repo, &["add", "."]);
+        run(&repo, &["commit", "--quiet", "-m", "more"]);
+        // A change past one diff's cap, first in path order, then two small ones after it.
+        let big: String = (0..300_000).map(|n| format!("big line {n:>9}\n")).collect();
+        assert!(big.len() > MAX_DIFF_BYTES);
+        write(&repo, "a_big.txt", big.as_bytes());
+        write(&repo, "b_after.txt", b"plain\nneedle\n");
+        write(&repo, "src/lib.rs", b"one\ntwo\nthree needle\n");
+        write(&repo, "untracked.txt", b"a needle\n");
+        let sets = scan(&ChangesScanRequest {
+            folders: vec![repo.clone()],
+            ..ChangesScanRequest::default()
+        });
+        let set = &sets[0];
+        let read = index_set(&index_request_of(set));
+        assert_eq!(
+            needles(&read),
+            vec![
+                ("a_big.txt".to_owned(), false, 0),
+                ("b_after.txt".to_owned(), false, 1),
+                ("src/lib.rs".to_owned(), false, 1),
+                ("untracked.txt".to_owned(), false, 1),
+            ],
+            "every file after the cut is read"
+        );
+        // The cut file is read alone, as the preview reads it, under its own cap.
+        let alone = diff_of(set, file(set, "a_big.txt"));
+        let together = read.iter().find(|f| f.path == "a_big.txt").unwrap();
+        assert_eq!(together.diff, alone);
+        assert!(alone.truncated);
+    }
+
+    #[test]
+    fn an_overtaken_search_stops_at_the_next_file() {
+        let corpus = SearchCorpus {
+            paths: vec![(0..50).map(|n| (format!("f{n}.rs"), None)).collect()],
+            index: vec![vec![None; 50]],
+        };
+        let needle = Needle::new("f").unwrap();
+        let asked = std::cell::Cell::new(0);
+        let cancelled = || {
+            asked.set(asked.get() + 1);
+            asked.get() > 3
+        };
+        assert!(search(&corpus, &needle, None, &cancelled).is_none());
+        assert_eq!(asked.get(), 4, "asked before each file, not once a set");
+        let (_, matched) = search(&corpus, &needle, None, &|| false).unwrap();
+        assert_eq!(matched, 50);
+    }
+
+    #[test]
+    fn one_thread_runs_the_searches_and_only_the_latest_answers() {
+        let corpus = std::sync::Arc::new(SearchCorpus {
+            paths: vec![(0..2000).map(|n| (format!("f{n}.rs"), None)).collect()],
+            index: vec![vec![None; 2000]],
+        });
+        let latest = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let (event_tx, mut events) = tokio::sync::mpsc::channel(16);
+        for generation in 1..=5 {
+            latest.store(generation, std::sync::atomic::Ordering::Relaxed);
+            spawn_search(
+                ChangesSearchRequest {
+                    generation,
+                    latest: std::sync::Arc::clone(&latest),
+                    corpus: std::sync::Arc::clone(&corpus),
+                    needle: Needle::new("f1").unwrap(),
+                    narrow: None,
+                },
+                event_tx.clone(),
+            );
+        }
+        drop(event_tx);
+        // Every sender goes once the thread has nothing left to run, so this ends.
+        let mut answered = Vec::new();
+        while let Some(event) = events.blocking_recv() {
+            if let ClientLoopEvent::ChangesSearched {
+                generation,
+                matched,
+                ..
+            } = event
+            {
+                answered.push((generation, matched));
+            }
+        }
+        assert_eq!(answered, vec![(5, 1111)]);
     }
 }

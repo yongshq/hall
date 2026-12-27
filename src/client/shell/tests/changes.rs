@@ -2206,3 +2206,145 @@ fn a_search_too_big_for_a_key_runs_off_the_ui_thread_and_only_the_latest_lands()
     // The preview went to the first match once the hits came.
     assert_eq!(changes_of(&state).search.current, Some((0, 0, 1)));
 }
+
+/// The search's request to run off the UI thread, among a key's actions.
+fn search_request(
+    outcome: &ClientShellInput,
+) -> Option<crate::client::changes::ChangesSearchRequest> {
+    outcome.actions.iter().find_map(|action| match action {
+        ClientShellAction::ChangesSearch(request) => Some(request.clone()),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_scan_keeps_a_file_kept_by_its_lines_selected_while_its_set_is_read_again() {
+    let (mut state, request) = searching();
+    answer_index(&mut state, &request);
+    typed(&mut state, "needle");
+    press(&mut state, b"\r");
+    // The copy's src/lib.rs: kept by its lines only, its path does not hold the query.
+    press(&mut state, b"j");
+    assert_eq!(selected(&state), (0, 2));
+    assert_eq!(changes_of(&state).search.current, Some((0, 2, 1)));
+    // `r`: the scan finds a new file before it, and one whose path holds the query.
+    let refresh = press(&mut state, b"r");
+    let scan = answer_pane_list(&mut state, &refresh, &[]);
+    let mut sets = search_sets();
+    sets[0].files.insert(0, file_of("src/a_new.rs", false));
+    sets[1].files.push(file_of("needle_path.txt", false));
+    state.receive_changes_scan(scan.generation, sets);
+    // While the sets are read again, the file stays, selected at its new place, and so does
+    // the match last gone to.
+    let index = state.take_changes_index().expect("the sets are read again");
+    assert!(changes_of(&state).search.indexing());
+    assert_eq!(selected(&state), (0, 3));
+    assert_eq!(changes_of(&state).search.current, Some((0, 3, 1)));
+    assert!(changes_of(&state).shown(0, 3));
+    assert!(
+        changes_of(&state).shown(0, 1),
+        "the committed src/lib.rs too"
+    );
+    let panel = panel_text(&mut state);
+    assert!(panel.contains("3 files match"), "{panel}");
+    assert!(panel.contains("needle_path.txt"), "{panel}");
+    // The sets' lines come: the selection and the match stay.
+    answer_index(&mut state, &index);
+    assert!(!changes_of(&state).search.indexing());
+    assert_eq!(selected(&state), (0, 3));
+    assert_eq!(changes_of(&state).search.current, Some((0, 3, 1)));
+    assert_eq!(changes_of(&state).search.matched, 3);
+    // A file no longer listed drops out with the next scan.
+    let refresh = press(&mut state, b"r");
+    let scan = answer_pane_list(&mut state, &refresh, &[]);
+    let mut sets = search_sets();
+    sets[0].files.remove(0);
+    state.receive_changes_scan(scan.generation, sets);
+    assert_eq!(changes_of(&state).search.matched, 1);
+    assert_eq!(selected(&state), (0, 1), "the copy's src/lib.rs, moved up");
+}
+
+#[test]
+fn a_first_key_shows_the_names_that_hold_it_until_the_lines_are_searched() {
+    let texts: Vec<String> = (0..40_000)
+        .map(|n| format!("line {n} with a logo in it"))
+        .collect();
+    let mut state = diff_focused(texts);
+    for request in index_requests(&press(&mut state, b"/")) {
+        for set in &request.sets {
+            state.receive_changes_index(request.generation, &set.set_key, Vec::new());
+        }
+    }
+    let pasted = press(&mut state, b"\x1b[200~logo\x1b[201~");
+    let request = search_request(&pasted).expect("the lines are searched off the UI thread");
+    // Both assets/logo.png show at once, by name; nothing says no file matches.
+    assert_eq!(changes_of(&state).search.matched, 2);
+    let panel = panel_text(&mut state);
+    assert!(panel.contains("2 files match"), "{panel}");
+    assert!(!panel.contains("no file matches"), "{panel}");
+    assert_eq!(panel.matches("assets/logo.png").count(), 2, "{panel}");
+    // The lines' hits come and join them.
+    let (hits, matched) = crate::client::changes::search(
+        &request.corpus,
+        &request.needle,
+        request.narrow.as_deref(),
+        &|| false,
+    )
+    .unwrap();
+    state.receive_changes_search(request.generation, hits, matched);
+    let panel = panel_text(&mut state);
+    assert!(panel.contains("3 files match"), "{panel}");
+    assert!(panel.contains("40000 hits"), "{panel}");
+    // A key that extends the query keeps the files whose lines held the last one meanwhile.
+    let key = press(&mut state, b" ");
+    assert!(search_request(&key).is_some());
+    assert!(changes_of(&state).shown(0, 0));
+}
+
+#[test]
+fn under_a_filter_a_set_says_how_many_of_its_files_it_keeps() {
+    let (mut state, request) = searching();
+    answer_index(&mut state, &request);
+    let panel = panel_text(&mut state);
+    assert!(panel.contains("working · 3 files +3 -0"), "{panel}");
+    typed(&mut state, "needle");
+    let panel = panel_text(&mut state);
+    assert!(panel.contains("working · 2 of 3 files +2 -0"), "{panel}");
+    assert!(!panel.contains("3 files +3"), "{panel}");
+}
+
+#[test]
+fn files_whose_lines_could_not_be_read_are_counted_under_the_filter() {
+    let (mut state, mut request) = searching();
+    // The reader leaves index.html out (past what its part reads, or a failed read).
+    for set in &mut request.sets {
+        for (_, files) in &mut set.parts {
+            files.retain(|file| file.path != "index.html");
+        }
+    }
+    answer_index(&mut state, &request);
+    typed(&mut state, "needle");
+    let panel = panel_text(&mut state);
+    let lines: Vec<&str> = panel.lines().collect();
+    assert!(
+        lines[2].contains("content of 1 file not searched"),
+        "under the query line:\n{panel}"
+    );
+    // Without a filter, it is not said.
+    press(&mut state, b"\x1b");
+    let panel = panel_text(&mut state);
+    assert!(!panel.contains("not searched"), "{panel}");
+    // The file read alone for the preview is searched from then on.
+    let generation = changes_of(&state).generation;
+    state.receive_changes_diff(
+        generation,
+        "folder:/r/site",
+        "index.html",
+        false,
+        search_diff("index.html", false),
+    );
+    press(&mut state, b"/");
+    typed(&mut state, "needle");
+    let panel = panel_text(&mut state);
+    assert!(!panel.contains("not searched"), "{panel}");
+}

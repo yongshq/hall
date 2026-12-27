@@ -2,9 +2,7 @@
 //! unified diff over the panes to the panel's left.
 
 use super::*;
-use crate::client::changes::{
-    ChangeSet, ChangedFile, ChangesHit, DiffLine, DiffLineKind, FileDiff, Needle,
-};
+use crate::client::changes::{ChangedFile, ChangesHit, DiffLine, DiffLineKind, FileDiff, Needle};
 use crate::client::shell::changes::{diff_key, ChangesFocus, ClientChangesPanel};
 
 /// A file row drawn, with its set and its place in that set.
@@ -110,7 +108,26 @@ pub(crate) fn render_changes_panel(
         footer,
         base.fg(p.overlay0),
     );
-    let body = Rect::new(inner.x, inner.y + 2, inner.width, inner.height - 3);
+    let mut body = Rect::new(inner.x, inner.y + 2, inner.width, inner.height - 3);
+    // Under a filter, a word on the files whose lines it does not look through, right under
+    // the query line.
+    let unsearched = o.unsearched();
+    if o.filtering() && unsearched > 0 && body.height > 1 {
+        let text = format!(
+            " content of {unsearched} file{} not searched",
+            plural(unsearched)
+        );
+        put_text(
+            b,
+            body.x,
+            body.y,
+            body.width,
+            &fit_end(&text, body.width as usize),
+            base.fg(p.peach),
+        );
+        body.y += 1;
+        body.height -= 1;
+    }
     let (scroll, rows) = render_panel_list(b, body, o, base, p);
     render.list_scroll = scroll;
     render.file_rows = rows;
@@ -305,7 +322,8 @@ fn panel_rows(o: &ClientChangesPanel) -> Vec<PanelRow> {
             }
             rows.push(PanelRow::File(index, file));
         }
-        // The files past the cap are not searched.
+        // The files past the cap are not searched: under a filter, the word above the list
+        // counts them.
         if set.more_files > 0 && !filtering {
             rows.push(PanelRow::More(set.more_files));
         }
@@ -404,7 +422,7 @@ fn render_panel_list(
                     base.fg(p.text),
                 );
             }
-            PanelRow::Detail(index) => render_set_detail(b, rect, &o.sets[*index], base, p),
+            PanelRow::Detail(index) => render_set_detail(b, rect, o, *index, base, p),
             PanelRow::Uncommitted => put_text(
                 b,
                 rect.x,
@@ -441,7 +459,17 @@ fn render_panel_list(
     (offset, hits)
 }
 
-fn render_set_detail(b: &mut Buffer, rect: Rect, set: &ChangeSet, style: Style, p: &Palette) {
+/// A set's state, file count and lines; under a filter, how many of its files it keeps
+/// (`6 of 36 files`) and the lines of those.
+fn render_set_detail(
+    b: &mut Buffer,
+    rect: Rect,
+    o: &ClientChangesPanel,
+    index: usize,
+    style: Style,
+    p: &Palette,
+) {
+    let set = &o.sets[index];
     let right = rect.right();
     let mut x = rect.x + 4.min(rect.width);
     if let Some(state) = set.state.as_deref() {
@@ -455,16 +483,21 @@ fn render_set_detail(b: &mut Buffer, rect: Rect, set: &ChangeSet, style: Style, 
         x = put_segment(b, x, rect.y, right, " · ", style.fg(p.overlay0));
     }
     let count = set.files.len() + set.more_files;
-    x = put_segment(
-        b,
-        x,
-        rect.y,
-        right,
-        &format!("{count} file{} ", if count == 1 { "" } else { "s" }),
-        style.fg(p.overlay1),
-    );
-    let added: usize = set.files.iter().filter_map(|file| file.added).sum();
-    let removed: usize = set.files.iter().filter_map(|file| file.removed).sum();
+    let files: Vec<&ChangedFile> = set
+        .files
+        .iter()
+        .enumerate()
+        .filter(|&(file, _)| o.shown(index, file))
+        .map(|(_, file)| file)
+        .collect();
+    let text = if o.filtering() {
+        format!("{} of {count} file{} ", files.len(), plural(count))
+    } else {
+        format!("{count} file{} ", plural(count))
+    };
+    x = put_segment(b, x, rect.y, right, &text, style.fg(p.overlay1));
+    let added: usize = files.iter().filter_map(|file| file.added).sum();
+    let removed: usize = files.iter().filter_map(|file| file.removed).sum();
     x = put_segment(
         b,
         x,
@@ -474,6 +507,14 @@ fn render_set_detail(b: &mut Buffer, rect: Rect, set: &ChangeSet, style: Style, 
         style.fg(p.green),
     );
     put_segment(b, x, rect.y, right, &format!("-{removed}"), style.fg(p.red));
+}
+
+fn plural(count: usize) -> &'static str {
+    if count == 1 {
+        ""
+    } else {
+        "s"
+    }
 }
 
 fn status_color(status: char, p: &Palette) -> ratatui::style::Color {
@@ -1092,7 +1133,7 @@ mod tests {
 
     #[test]
     fn the_preview_and_the_panel_keep_nothing_of_the_panes_under_them() {
-        use crate::client::changes::{ChangeSource, ChangedFile};
+        use crate::client::changes::{ChangeSet, ChangeSource, ChangedFile};
         let p = Palette::catppuccin();
         let area = Rect::new(0, 0, 80, 12);
         let mut b = Buffer::empty(area);

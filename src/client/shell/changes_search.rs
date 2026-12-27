@@ -10,12 +10,13 @@
 //! searches on a thread of its own, the list keeping the last hits until the new ones come, a
 //! search overtaken by a newer key stopping where it is.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use crate::client::changes::{
-    self, ChangesHit, ChangesIndexRequest, ChangesSearchRequest, FileIndex, IndexSetRequest,
-    IndexedFile, Needle, SearchCorpus, SearchHits,
+    self, ChangeSet, ChangesHit, ChangesIndexRequest, ChangesSearchRequest, FileIndex,
+    IndexSetRequest, IndexedFile, Needle, SearchCorpus, SearchHits,
 };
 use crate::client::shell::changes::{diff_key, ClientChangesPanel};
 
@@ -33,18 +34,26 @@ pub(crate) struct ChangesSearch {
     pub(crate) needle: Option<Needle>,
     /// The scan whose files the index was asked for; none before the first `/`.
     pub(crate) indexed_for: Option<u64>,
-    /// Sets whose files are still being read.
-    pub(crate) pending: usize,
+    /// The keys of the sets whose files are still being read. Until a set's come, the lines
+    /// read for it before (by the scan before) stay searched, so its files do not drop out of
+    /// the list and come back.
+    pending: HashSet<String>,
+    /// By set key, how many of a set's files could not be read for the search (past what a
+    /// part reads in all, or a failed read): their names are searched, their lines are not.
+    unsearched: HashMap<String, usize>,
     /// The paths and the lines read, by set and place in it, as the panel lists them.
     corpus: Arc<SearchCorpus>,
     /// Counts the corpus's changes, so hits of an older one are not narrowed from.
     version: u64,
-    /// Each file's hit for the needle (or for the query before it, while a search runs).
+    /// Each file's hit as the list shows it: for the needle, or while a search runs off the UI
+    /// thread, the names that hold it and the files whose lines held a query close to it.
     hits: Arc<SearchHits>,
     /// How many files the filter keeps.
     pub(crate) matched: usize,
-    /// The query and the corpus the hits are for.
-    hits_for: Option<(String, u64)>,
+    /// The query the hits shown are for.
+    shown_for: Option<String>,
+    /// The last whole search's query, corpus and hits: a query extending it narrows from them.
+    found: Option<(String, u64, Arc<SearchHits>)>,
     /// The latest search's generation, shared with the one running off the UI thread.
     latest: Arc<AtomicU64>,
     /// A search runs off the UI thread; the hits shown are the last ones.
@@ -68,7 +77,7 @@ impl ChangesSearch {
     }
 
     pub(crate) fn indexing(&self) -> bool {
-        self.pending > 0
+        !self.pending.is_empty()
     }
 
     pub(crate) fn hit(&self, set: usize, file: usize) -> Option<ChangesHit> {
@@ -160,20 +169,33 @@ impl ClientChangesPanel {
         search.needle = Needle::new(&search.query);
         let Some(needle) = search.needle.clone() else {
             search.hits = Arc::default();
-            search.hits_for = None;
+            search.shown_for = None;
+            search.found = None;
             search.matched = 0;
             search.searching = false;
             return true;
         };
         let narrow = search
-            .hits_for
+            .found
             .as_ref()
-            .filter(|(last, version)| {
+            .filter(|(last, version, _)| {
                 *version == search.version && needle.query().starts_with(last.as_str())
             })
-            .map(|_| Arc::clone(&search.hits));
+            .map(|(_, _, hits)| Arc::clone(hits));
         let corpus = Arc::clone(&search.corpus);
         if corpus.search_bytes(&needle, narrow.as_deref()) > SEARCH_IN_LOOP_BYTES {
+            // Until its hits come, the names that hold it show at once, with the files whose
+            // lines held the query shown before when this one extends or shortens it.
+            let query = needle.query();
+            let close = search
+                .shown_for
+                .as_deref()
+                .is_some_and(|shown| query.starts_with(shown) || shown.starts_with(query));
+            let (hits, matched) =
+                changes::name_hits(&corpus, &needle, close.then_some(&*search.hits));
+            search.hits = Arc::new(hits);
+            search.matched = matched;
+            search.shown_for = Some(query.to_owned());
             search.searching = true;
             search.request = Some(ChangesSearchRequest {
                 generation,
@@ -195,10 +217,17 @@ impl ClientChangesPanel {
         search.hits = Arc::new(hits);
         search.matched = matched;
         search.searching = false;
-        search.hits_for = search
+        search.shown_for = search
             .needle
             .as_ref()
-            .map(|needle| (needle.query().to_owned(), search.version));
+            .map(|needle| needle.query().to_owned());
+        search.found = search.needle.as_ref().map(|needle| {
+            (
+                needle.query().to_owned(),
+                search.version,
+                Arc::clone(&search.hits),
+            )
+        });
     }
 
     /// A search run off the UI thread is done. True when it is the latest, so its hits show.
@@ -250,16 +279,82 @@ impl ClientChangesPanel {
         moved
     }
 
-    /// Forgets the lines read and the hits: a scan replaced the sets. The paths are the new
-    /// sets', so names are searched at once.
-    pub(crate) fn drop_search_index(&mut self) {
+    /// A scan replaced the sets (`before`): each file still listed keeps its lines read, its
+    /// hit and the match last gone to in it, at its new place, until its set's files are read
+    /// again (`index_request`). So a filter keeps showing a file found by its lines, and keeps
+    /// it selected, while its set is read again; a file no longer listed drops out.
+    pub(crate) fn carry_search_over(&mut self, before: &[ChangeSet]) {
+        let place: HashMap<(&str, &str, bool), (usize, usize)> = before
+            .iter()
+            .enumerate()
+            .flat_map(|(set_index, set)| {
+                set.files.iter().enumerate().map(move |(file_index, file)| {
+                    (
+                        (set.key.as_str(), file.path.as_str(), file.uncommitted),
+                        (set_index, file_index),
+                    )
+                })
+            })
+            .collect();
         let search = &mut self.search;
+        let old_index = std::mem::take(&mut search.corpus);
+        let old_hits = std::mem::take(&mut search.hits);
+        let mut corpus = SearchCorpus::default();
+        let mut hits = SearchHits::new();
+        let mut moved: HashMap<(usize, usize), (usize, usize)> = HashMap::new();
+        for (set_index, set) in self.sets.iter().enumerate() {
+            let mut paths = Vec::with_capacity(set.files.len());
+            let mut index = Vec::with_capacity(set.files.len());
+            let mut row = Vec::with_capacity(set.files.len());
+            for (file_index, file) in set.files.iter().enumerate() {
+                let old = place
+                    .get(&(set.key.as_str(), file.path.as_str(), file.uncommitted))
+                    .copied();
+                if let Some(old) = old {
+                    moved.insert(old, (set_index, file_index));
+                }
+                paths.push((file.path.clone(), file.old_path.clone()));
+                index.push(old.and_then(|(s, f)| old_index.index.get(s)?.get(f)?.clone()));
+                row.push(old.and_then(|(s, f)| old_hits.get(s)?.get(f).copied().flatten()));
+            }
+            corpus.paths.push(paths);
+            corpus.index.push(index);
+            hits.push(row);
+        }
+        search.matched = hits.iter().flatten().filter(|hit| hit.is_some()).count();
+        search.corpus = Arc::new(corpus);
+        search.hits = Arc::new(hits);
+        search.version += 1;
+        search.found = None;
         search.indexed_for = None;
-        search.pending = 0;
-        search.corpus = Arc::default();
-        search.hits_for = None;
-        search.current = None;
-        self.ensure_corpus();
+        search.pending.clear();
+        search.unsearched.clear();
+        search.current = search
+            .current
+            .and_then(|(set, file, line)| moved.get(&(set, file)).map(|&(s, f)| (s, f, line)));
+    }
+
+    /// How many files' lines the search does not look through: those of a set not read (past
+    /// what a part reads in all, or a failed read) and those past a set's cap, not listed.
+    pub(crate) fn unsearched(&self) -> usize {
+        self.search.unsearched.values().sum::<usize>()
+            + self.sets.iter().map(|set| set.more_files).sum::<usize>()
+    }
+
+    /// Counts a set's files whose lines could not be read: no diff read, or one that failed.
+    fn count_unsearched(&mut self, set_index: usize) {
+        let set = &self.sets[set_index];
+        let count = set
+            .files
+            .iter()
+            .filter(|file| file.special.is_none())
+            .filter(|file| {
+                self.diffs
+                    .get(&diff_key(set, file))
+                    .is_none_or(|diff| diff.error.is_some())
+            })
+            .count();
+        self.search.unsearched.insert(set.key.clone(), count);
     }
 
     /// The files to read for the search, once per scan, while the search is open and no scan
@@ -275,19 +370,22 @@ impl ClientChangesPanel {
         }
         self.ensure_corpus();
         let mut sets = Vec::new();
+        let mut read_all = Vec::new();
         for (set_index, set) in self.sets.iter().enumerate() {
             let mut commits = Vec::new();
             let mut copy = Vec::new();
             for (file_index, file) in set.files.iter().enumerate() {
+                let corpus = Arc::make_mut(&mut self.search.corpus);
+                let slot = &mut corpus.index[set_index][file_index];
                 if let Some(read) = self.diffs.get(&diff_key(set, file)) {
-                    let corpus = Arc::make_mut(&mut self.search.corpus);
-                    corpus.index[set_index][file_index] = Some(Arc::new(FileIndex::new(read)));
-                } else if file.special.is_none() {
-                    if file.uncommitted {
-                        copy.push(file.clone());
-                    } else {
-                        commits.push(file.clone());
-                    }
+                    *slot = Some(Arc::new(FileIndex::new(read)));
+                } else if file.special.is_some() {
+                    *slot = None;
+                } else if file.uncommitted {
+                    // Its lines read before stay searched until it is read again.
+                    copy.push(file.clone());
+                } else {
+                    commits.push(file.clone());
                 }
             }
             let mut parts = Vec::new();
@@ -297,16 +395,21 @@ impl ClientChangesPanel {
             if let (Some(source), false) = (set.copy.as_ref(), copy.is_empty()) {
                 parts.push((source.clone(), copy));
             }
-            if !parts.is_empty() {
+            if parts.is_empty() {
+                read_all.push(set_index);
+            } else {
                 sets.push(IndexSetRequest {
                     set_key: set.key.clone(),
                     parts,
                 });
             }
         }
+        for set_index in read_all {
+            self.count_unsearched(set_index);
+        }
         self.search.version += 1;
         self.search.indexed_for = Some(self.generation);
-        self.search.pending = sets.len();
+        self.search.pending = sets.iter().map(|set| set.set_key.clone()).collect();
         (!sets.is_empty()).then_some(ChangesIndexRequest {
             generation: self.generation,
             sets,
@@ -324,10 +427,21 @@ impl ClientChangesPanel {
         if self.generation != generation || self.search.indexed_for != Some(generation) {
             return false;
         }
-        self.search.pending = self.search.pending.saturating_sub(1);
+        self.search.pending.remove(set_key);
         let Some(set_index) = self.sets.iter().position(|set| set.key == set_key) else {
             return true;
         };
+        // The set's lines are this scan's from here on: a file's lines read for the scan before
+        // go, whether or not it was read again.
+        for file_index in 0..self.sets[set_index].files.len() {
+            let set = &self.sets[set_index];
+            if !self
+                .diffs
+                .contains_key(&diff_key(set, &set.files[file_index]))
+            {
+                self.search.set_index(set_index, file_index, None);
+            }
+        }
         for file in files {
             let Some(file_index) = self.sets[set_index]
                 .files
@@ -348,6 +462,7 @@ impl ClientChangesPanel {
             };
             self.search.set_index(set_index, file_index, Some(index));
         }
+        self.count_unsearched(set_index);
         true
     }
 
@@ -372,6 +487,9 @@ impl ClientChangesPanel {
             .get(&(set_key.to_owned(), path.to_owned(), uncommitted))
             .map(FileIndex::new);
         self.search.set_index(set_index, file_index, index);
+        if !self.search.pending.contains(set_key) {
+            self.count_unsearched(set_index);
+        }
         true
     }
 

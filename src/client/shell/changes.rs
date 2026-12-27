@@ -468,7 +468,7 @@ impl ClientShellState {
                 file.map(|file| (file.path.clone(), file.uncommitted)),
             )
         });
-        changes.sets = sets;
+        let before = std::mem::replace(&mut changes.sets, sets);
         changes.loading = false;
         changes.diffs.clear();
         changes.diff_layout.take();
@@ -491,10 +491,10 @@ impl ClientShellState {
         }
         changes.selected_set = set_index;
         changes.selected_file = file_index;
-        // The index was of the sets before: names are searched at once, the lines once read
-        // again (`take_changes_index`).
-        changes.drop_search_index();
-        // With no lines read, the names are searched between two frames.
+        // The index was of the sets before: each file still listed keeps its lines and its hit
+        // until its set is read again (`take_changes_index`), so a filter keeps it, and keeps
+        // it selected, meanwhile.
+        changes.carry_search_over(&before);
         if changes.refresh_hits() {
             changes.settle_selection();
         }

@@ -339,3 +339,11 @@ A pane that changed while the Changes preview had the keys wrote its cells and i
 |---|---|
 | `src/client/shell/surface_patch.rs` | A pane patch takes the full compose while the Changes panel has the keys, as under an overlay, so the preview stays drawn over the panes. |
 | `src/client/shell/tests/popup_focus_projection.rs` | Tests that a pane patch under the focused preview recomposes and leaves no pane text or cursor over it. |
+
+## Changes search repairs (2026-12-27)
+
+The search's review findings: content not read under a prefix config, the selection moved by a scan, files after a part's cut never searched, searches that could not be stopped, an empty list on a first key, and a set's unfiltered count.
+
+| File | Change |
+|---|---|
+| `docs/next/website/src/content/docs/keyboard.mdx` | The panel's search: names show while a big search runs, a set's kept count, the word on files whose content is not searched, and a scan keeping the selected file. |
