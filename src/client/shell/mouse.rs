@@ -603,8 +603,8 @@ impl ClientShellState {
 
     pub(super) fn handle_mouse(&mut self, mouse: MouseEvent, outcome: &mut ClientShellInput) {
         let point = (mouse.column, mouse.row);
-        if matches!(self.overlay, Some(ClientShellOverlay::Changes(_))) {
-            self.route_changes_mouse(mouse, point, outcome);
+        // hall: the Changes panel, and its preview while it shows.
+        if self.overlay.is_none() && self.route_changes_mouse(mouse, point, outcome) {
             return;
         }
         if matches!(self.overlay, Some(ClientShellOverlay::Onboarding)) {

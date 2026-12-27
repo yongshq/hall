@@ -33,6 +33,8 @@ impl ClientShellState {
 
     pub(super) fn compose_graphics(&mut self, frame: &mut FrameData, layout: ClientShellLayout) {
         let local_cover = self.overlay.is_some()
+            // hall: the Changes preview covers the panes.
+            || self.changes.focused()
             || self.mode != ClientShellMode::Terminal
             || self.endpoint_error.is_some()
             || self.config_diagnostic.is_some()

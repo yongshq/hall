@@ -11,8 +11,11 @@ impl ClientShellState {
                     | ClientShellOverlay::WorktreeRemove(_)
                     | ClientShellOverlay::ContextMenu(_)
                     | ClientShellOverlay::GlobalMenu(_)
-                    | ClientShellOverlay::Changes(_)
             );
+        }
+        // hall: the Changes panel's keys are commands too.
+        if self.changes.focused() {
+            return true;
         }
         matches!(
             self.mode,

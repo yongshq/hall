@@ -1,7 +1,7 @@
 use super::*;
 
 mod changes_render;
-pub(in crate::client::shell) use changes_render::DiffLayout;
+pub(in crate::client::shell) use changes_render::{render_changes_panel, DiffLayout};
 mod settings_overlay;
 mod worktree_overlays;
 
@@ -28,7 +28,6 @@ pub(crate) struct OverlayRender {
     pub(crate) release_notes_scrollbar: Rect,
     pub(crate) release_notes_scroll_metrics: Option<crate::pane::ScrollMetrics>,
     pub(crate) release_notes_max_scroll: usize,
-    pub(crate) changes: Option<changes_render::ChangesRender>,
     pub(crate) cursor: Option<crate::protocol::CursorState>,
 }
 
@@ -78,7 +77,6 @@ pub(crate) fn render_client_overlay(
         ClientShellOverlay::WorktreeRemove(v) => {
             worktree_overlays::render_worktree_remove_overlay(b, v, p)
         }
-        ClientShellOverlay::Changes(v) => changes_render::render_changes_overlay(b, v, p),
         ClientShellOverlay::ContextMenu(_) | ClientShellOverlay::GlobalMenu(_) => None,
     }
 }

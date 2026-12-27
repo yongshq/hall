@@ -550,8 +550,8 @@
         {
           "key": "keys.changes",
           "type": "keybinding",
-          "default": "\"prefix+d\"",
-          "description": "Open the Changes view: each errand branch not yet landed and the uncommitted edits of every repository a pane stands in, with a unified diff per file."
+          "default": "[\"ctrl+shift+g\", \"prefix+d\"]",
+          "description": "Show the Changes panel on the right and give it the keys, or hide it when it has them: each errand branch not yet landed and the uncommitted edits of every repository a pane stands in, with a unified diff per file. ctrl+shift+g works in terminals with the kitty keyboard protocol."
         },
         {
           "key": "keys.navigate_workspace_up",
@@ -904,6 +904,12 @@
           "type": "integer",
           "default": "64",
           "description": "Terminal width at or below which Herdr uses the mobile single-column layout."
+        },
+        {
+          "key": "ui.changes_width",
+          "type": "integer",
+          "default": "40",
+          "description": "Width of the Changes panel on the right, at least 24 columns. It narrows to leave the panes 40 columns and is left out when that leaves it fewer than 24."
         },
         {
           "key": "ui.mouse_capture",

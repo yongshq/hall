@@ -739,6 +739,10 @@ async fn run_client_loop(
                 if let Some(shell) = state.shell.as_mut().filter(|_| current) {
                     // A read showing a hand newly stuck or asking rings (decision 62).
                     let effects = shell.set_reeve_listing(read);
+                    // hall: a Changes panel shown at start scans once the listing is in.
+                    if let Some(request) = shell.take_due_changes_scan() {
+                        changes::spawn_scan(request, event_tx.clone());
+                    }
                     let frame = shell.compose(state.reported_size.0, state.reported_size.1);
                     handle_shell_notification_effects(effects, &state.sound_config);
                     if let Some(frame) = frame {

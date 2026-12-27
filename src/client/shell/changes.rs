@@ -1,9 +1,11 @@
-//! hall: the Changes view, a read-only pull request view of the work in this hall.
+//! hall: the Changes panel, a read-only pull request view of the work in this hall.
 //!
-//! Three columns: the change sets (each errand's branch not yet landed, grouped by its reeve, and
-//! the uncommitted edits of every repository a pane stands in, in the unowned group), the
-//! selected set's files, and the selected file's unified diff. The sets and each diff are read
-//! off the UI thread (`crate::client::changes`); the view shows what it has and asks for the rest.
+//! A panel on the right edge, full height beside the panes, as a code editor's source control
+//! bar: the change sets (each errand's branch not yet landed, grouped by its reeve, and the
+//! uncommitted edits of every repository a pane stands in, in the unowned group), each with its
+//! files. While the panel has the keys, the selected file's unified diff is previewed over the
+//! panes to its left. The sets and each diff are read off the UI thread
+//! (`crate::client::changes`); the panel shows what it has and asks for the rest.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -15,55 +17,64 @@ use crate::client::changes::{
 use crate::client::reeve_listing::{HandState, ReeveListing};
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 
-/// Which column has the keys.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Where the panel has the keys, if it has them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum ChangesFocus {
-    Sets,
-    Files,
-    Diff,
+    /// The panes have the keys; the panel shows, no preview.
+    #[default]
+    Off,
+    /// The panel's file list: j and k move between files, the preview follows.
+    List,
+    /// The preview: j and k scroll the diff.
+    Preview,
 }
 
-impl ChangesFocus {
-    fn next(self) -> Self {
-        match self {
-            Self::Sets => Self::Files,
-            Self::Files => Self::Diff,
-            Self::Diff => Self::Sets,
-        }
-    }
-
-    fn previous(self) -> Self {
-        match self {
-            Self::Sets => Self::Diff,
-            Self::Files => Self::Sets,
-            Self::Diff => Self::Files,
-        }
-    }
-}
-
-#[derive(Debug)]
-pub(crate) struct ClientChangesOverlay {
-    /// The scan this view waits on or shows; a result of another is dropped.
+#[derive(Debug, Default)]
+pub(crate) struct ClientChangesPanel {
+    /// The panel shows on the right edge (when the terminal is wide enough).
+    pub(crate) visible: bool,
+    /// `visible` was set by the liege, so it is kept for the next start.
+    pub(crate) visible_manual: bool,
+    pub(crate) focus: ChangesFocus,
+    /// The pane that had the focus when the panel took the keys, given it back on Esc.
+    pub(crate) return_pane: Option<String>,
+    /// Shown at start with no scan yet: the first chance scans.
+    pub(crate) scan_due: bool,
+    /// The scan the panel waits on or shows; a result of another is dropped.
     pub(crate) generation: u64,
     /// A scan is running; the sets shown are the last scan's.
     pub(crate) loading: bool,
     pub(crate) sets: Vec<ChangeSet>,
     pub(crate) selected_set: usize,
     pub(crate) selected_file: usize,
-    pub(crate) focus: ChangesFocus,
+    /// The first row of the file list in view.
+    pub(crate) list_scroll: usize,
     pub(crate) diff_scroll: usize,
     /// Diffs read so far, by set key, path and whether the file is a copy's uncommitted edit.
     pub(crate) diffs: HashMap<(String, String, bool), FileDiff>,
-    /// A word on what the view could not look at.
+    /// A word on what the panel could not look at.
     pub(crate) note: Option<String>,
     /// The selected diff's rows at the width last drawn, built again when either changes.
     pub(crate) diff_layout: std::cell::RefCell<Option<super::render::DiffLayout>>,
 }
 
-impl ClientChangesOverlay {
-    pub(crate) fn selected(
-        &self,
-    ) -> Option<(&ChangeSet, Option<&crate::client::changes::ChangedFile>)> {
+impl ClientChangesPanel {
+    /// The panel as the saved preference leaves it: shown at start when it was shown last.
+    pub(crate) fn new(visible: Option<bool>) -> Self {
+        let shown = visible.unwrap_or(false);
+        Self {
+            visible: shown,
+            visible_manual: visible.is_some(),
+            scan_due: shown,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn focused(&self) -> bool {
+        self.focus != ChangesFocus::Off
+    }
+
+    pub(crate) fn selected(&self) -> Option<(&ChangeSet, Option<&ChangedFile>)> {
         let set = self.sets.get(self.selected_set)?;
         Some((set, set.files.get(self.selected_file)))
     }
@@ -74,7 +85,21 @@ impl ClientChangesOverlay {
         self.diffs.get(&diff_key(set, file?))
     }
 
+    /// Every file in the panel's order, as (set, file).
+    fn files(&self) -> Vec<(usize, usize)> {
+        self.sets
+            .iter()
+            .enumerate()
+            .flat_map(|(set, s)| (0..s.files.len()).map(move |file| (set, file)))
+            .collect()
+    }
+
+    /// The diff to read for the selected file, while the preview shows and it is not read yet.
+    /// None while a scan runs: its sets replace the diffs read, and then it is asked for.
     fn diff_request(&self) -> Option<ChangesDiffRequest> {
+        if !self.focused() || self.loading {
+            return None;
+        }
         let (set, file) = self.selected()?;
         let file = file?;
         if self.diffs.contains_key(&diff_key(set, file)) {
@@ -114,8 +139,8 @@ fn hand_state_word(state: HandState) -> &'static str {
 /// ordered by its reeve as the listing orders reeves (errands no reeve owns last), and every
 /// working directory a pane has (`cwds`, each pane's foreground process's and its own), leaving
 /// out the errands' own worktrees, whose uncommitted edits show in their errand's set instead; a
-/// landed errand shows only for what its worktree has not committed. The note says when the listing gives no work at all (an older
-/// reeve), so only folders show.
+/// landed errand shows only for what its worktree has not committed. The note says when the
+/// listing gives no work at all (an older reeve), so only folders show.
 pub(crate) fn changes_scan_request(
     listing: Option<&ReeveListing>,
     session: Option<&str>,
@@ -203,10 +228,93 @@ fn pane_cwds<'a>(
 }
 
 impl ClientShellState {
-    fn changes_overlay_mut(&mut self) -> Option<&mut ClientChangesOverlay> {
-        match self.overlay.as_mut() {
-            Some(ClientShellOverlay::Changes(changes)) => Some(changes),
-            _ => None,
+    pub(super) fn changes_focused(&self) -> bool {
+        self.changes.focused()
+    }
+
+    /// Whether the panel is drawn at the size last composed (any size before the first frame).
+    fn changes_panel_fits(&self) -> bool {
+        self.last_composed_size.is_none_or(|(cols, rows)| {
+            !self
+                .config
+                .layout(
+                    cols,
+                    rows,
+                    self.sidebar_collapsed,
+                    self.focused_tab_count(),
+                    self.sidebar_width,
+                    self.config.reeve_tree_session.is_some() && self.endpoints.len() <= 1,
+                    true,
+                )
+                .changes
+                .is_empty()
+        })
+    }
+
+    /// The changes key (ctrl+shift+g, prefix+d): hidden or without the keys, the panel shows
+    /// and takes them; with the keys, it hides and gives them back. Where the terminal is too
+    /// narrow to draw it, the key only shows or hides it, so it never takes keys unseen.
+    pub(super) fn toggle_changes_panel(&mut self, outcome: &mut ClientShellInput) {
+        if self.changes.focused() || (!self.changes_panel_fits() && self.changes.visible) {
+            self.hide_changes_panel(outcome);
+            return;
+        }
+        if !self.changes.visible {
+            self.set_changes_visible(true, outcome);
+        }
+        if self.changes_panel_fits() {
+            self.focus_changes_list(outcome);
+        }
+        // Shown or focused, the panel reads git again.
+        self.start_changes_scan(outcome);
+    }
+
+    fn set_changes_visible(&mut self, visible: bool, outcome: &mut ClientShellInput) {
+        self.changes.visible = visible;
+        self.changes.visible_manual = true;
+        // The panes are narrower or wider now.
+        self.invalidate_pane_surface();
+        outcome.repaint = true;
+        outcome.resize = true;
+        self.persist_chrome_preferences(outcome);
+    }
+
+    fn hide_changes_panel(&mut self, outcome: &mut ClientShellInput) {
+        self.unfocus_changes(true, outcome);
+        self.set_changes_visible(false, outcome);
+    }
+
+    /// Gives the panel's list the keys, keeping the pane that had them to give them back to.
+    fn focus_changes_list(&mut self, outcome: &mut ClientShellInput) {
+        if !self.changes.focused() {
+            self.changes.return_pane = self.focused_pane_id();
+        }
+        self.changes.focus = ChangesFocus::List;
+        outcome.repaint = true;
+        self.request_changes_diff(outcome);
+    }
+
+    /// The panes have the keys again; the preview closes and the panel stays. With `restore`,
+    /// the pane that had the focus when the panel took it has it again, if it moved since.
+    pub(super) fn unfocus_changes(&mut self, restore: bool, outcome: &mut ClientShellInput) {
+        if !self.changes.focused() {
+            return;
+        }
+        self.changes.focus = ChangesFocus::Off;
+        outcome.repaint = true;
+        let Some(pane_id) = self.changes.return_pane.take() else {
+            return;
+        };
+        let moved = self.focused_pane_id().as_deref() != Some(pane_id.as_str());
+        let exists = self
+            .snapshot
+            .as_deref()
+            .is_some_and(|snapshot| snapshot.panes.iter().any(|pane| pane.pane_id == pane_id));
+        if restore && moved && exists {
+            self.push_endpoint_method(
+                crate::api::schema::Method::PaneFocus(crate::api::schema::PaneTarget { pane_id }),
+                outcome,
+            );
         }
     }
 
@@ -215,15 +323,11 @@ impl ClientShellState {
     /// the answer (`receive_changes_panes`). A remote machine's paths are not this machine's, so
     /// there, or when the server cannot be asked, the scan takes the errands and what the
     /// snapshot has.
-    fn start_changes_scan(&mut self, outcome: &mut ClientShellInput) {
+    pub(super) fn start_changes_scan(&mut self, outcome: &mut ClientShellInput) {
         let generation = GENERATION.fetch_add(1, Ordering::Relaxed);
-        let Some(changes) = self.changes_overlay_mut() else {
-            return;
-        };
-        changes.generation = generation;
-        changes.loading = true;
-        changes.diffs.clear();
-        changes.diff_layout.take();
+        self.changes.scan_due = false;
+        self.changes.generation = generation;
+        self.changes.loading = true;
         outcome.repaint = true;
         let local = self.active_endpoint_id == ClientEndpointId::Local;
         let pane_list =
@@ -241,6 +345,15 @@ impl ClientShellState {
         {
             return;
         }
+        let request = self.snapshot_changes_scan(generation, local);
+        outcome
+            .actions
+            .push(ClientShellAction::ChangesScan(request));
+    }
+
+    /// A scan of the errands and the folders the snapshot's panes stand in (none on a remote
+    /// machine), with its note set.
+    fn snapshot_changes_scan(&mut self, generation: u64, local: bool) -> ChangesScanRequest {
         let cwds = self
             .snapshot
             .as_deref()
@@ -254,25 +367,33 @@ impl ClientShellState {
                 )
             })
             .unwrap_or_default();
-        self.push_changes_scan(generation, &cwds, &mut outcome.actions);
+        self.changes_scan(generation, &cwds)
     }
 
-    fn push_changes_scan(
-        &mut self,
-        generation: u64,
-        cwds: &[String],
-        actions: &mut Vec<ClientShellAction>,
-    ) {
+    fn changes_scan(&mut self, generation: u64, cwds: &[String]) -> ChangesScanRequest {
         let (request, note) = changes_scan_request(
             self.reeve_listing.as_ref(),
             self.config.reeve_tree_session.as_deref(),
             cwds,
             generation,
         );
-        if let Some(changes) = self.changes_overlay_mut() {
-            changes.note = note;
+        self.changes.note = note;
+        request
+    }
+
+    /// The first scan of a panel shown at start, once there is a snapshot to take folders from:
+    /// the reeve listing's arrival calls it, so the errands are in it too. It takes the
+    /// snapshot's folders, with no wait on the server; `r` reads the live ones.
+    pub(in crate::client) fn take_due_changes_scan(&mut self) -> Option<ChangesScanRequest> {
+        if !self.changes.scan_due || !self.changes.visible || self.snapshot.is_none() {
+            return None;
         }
-        actions.push(ClientShellAction::ChangesScan(request));
+        let generation = GENERATION.fetch_add(1, Ordering::Relaxed);
+        self.changes.scan_due = false;
+        self.changes.generation = generation;
+        self.changes.loading = true;
+        let local = self.active_endpoint_id == ClientEndpointId::Local;
+        Some(self.snapshot_changes_scan(generation, local))
     }
 
     /// The server's panes, asked for by `start_changes_scan`: scans with their working
@@ -283,12 +404,9 @@ impl ClientShellState {
         generation: u64,
         result: Result<crate::api::schema::ResponseResult, ClientShellEndpointError>,
     ) -> (bool, Vec<ClientShellAction>) {
-        let Some(changes) = self
-            .changes_overlay_mut()
-            .filter(|changes| changes.generation == generation)
-        else {
+        if self.changes.generation != generation {
             return (false, Vec::new());
-        };
+        }
         match result {
             Ok(crate::api::schema::ResponseResult::PaneList { panes }) => {
                 let cwds = pane_cwds(
@@ -296,18 +414,18 @@ impl ClientShellState {
                         .iter()
                         .map(|pane| (pane.foreground_cwd.as_ref(), pane.cwd.as_ref())),
                 );
-                let mut actions = Vec::new();
-                self.push_changes_scan(generation, &cwds, &mut actions);
-                (true, actions)
+                let request = self.changes_scan(generation, &cwds);
+                (true, vec![ClientShellAction::ChangesScan(request)])
             }
             Ok(_) => {
-                changes.loading = false;
-                changes.note = Some("the server's pane list did not read; r tries again".into());
+                self.changes.loading = false;
+                self.changes.note =
+                    Some("the server's pane list did not read; r tries again".into());
                 (true, Vec::new())
             }
             Err(error) => {
-                changes.loading = false;
-                changes.note = Some(format!(
+                self.changes.loading = false;
+                self.changes.note = Some(format!(
                     "cannot read the panes: {}; r tries again",
                     error.message
                 ));
@@ -316,39 +434,15 @@ impl ClientShellState {
         }
     }
 
-    pub(super) fn open_changes_overlay(&mut self, outcome: &mut ClientShellInput) {
-        self.overlay = Some(ClientShellOverlay::Changes(Box::new(
-            ClientChangesOverlay {
-                generation: 0,
-                loading: true,
-                sets: Vec::new(),
-                selected_set: 0,
-                selected_file: 0,
-                focus: ChangesFocus::Sets,
-                diff_scroll: 0,
-                diffs: HashMap::new(),
-                note: None,
-                diff_layout: std::cell::RefCell::new(None),
-            },
-        )));
-        self.start_changes_scan(outcome);
-    }
-
-    /// Scans again, keeping what shows until the new sets arrive.
-    fn refresh_changes(&mut self, outcome: &mut ClientShellInput) {
-        self.start_changes_scan(outcome);
-    }
-
-    /// Takes a scan's sets, keeping the selected set and file where they still are. Returns
-    /// whether to repaint, and the diff to read for the file now selected.
+    /// Takes a scan's sets, keeping the selected file where it still is. The diffs read before
+    /// it are dropped, since the files may have changed. Returns whether to repaint, and the
+    /// diff to read for the file now selected while the preview shows.
     pub(in crate::client) fn receive_changes_scan(
         &mut self,
         generation: u64,
         sets: Vec<ChangeSet>,
     ) -> (bool, Option<ChangesDiffRequest>) {
-        let Some(changes) = self.changes_overlay_mut() else {
-            return (false, None);
-        };
+        let changes = &mut self.changes;
         if changes.generation != generation {
             return (false, None);
         }
@@ -360,6 +454,8 @@ impl ClientShellState {
         });
         changes.sets = sets;
         changes.loading = false;
+        changes.diffs.clear();
+        changes.diff_layout.take();
         let (set_index, file_index) = previous
             .and_then(|(key, path)| {
                 let set_index = changes.sets.iter().position(|set| set.key == key)?;
@@ -379,10 +475,10 @@ impl ClientShellState {
         }
         changes.selected_set = set_index;
         changes.selected_file = file_index;
-        (true, changes.diff_request())
+        (changes.visible, changes.diff_request())
     }
 
-    /// Takes a file's diff. True when it is the one shown, so the view repaints.
+    /// Takes a file's diff. True when it is the one previewed, so the panel repaints.
     pub(in crate::client) fn receive_changes_diff(
         &mut self,
         generation: u64,
@@ -391,9 +487,7 @@ impl ClientShellState {
         uncommitted: bool,
         diff: FileDiff,
     ) -> bool {
-        let Some(changes) = self.changes_overlay_mut() else {
-            return false;
-        };
+        let changes = &mut self.changes;
         if changes.generation != generation {
             return false;
         }
@@ -402,93 +496,69 @@ impl ClientShellState {
             .insert((set_key.to_owned(), path.to_owned(), uncommitted), diff);
         // A diff read again may differ from the one laid out.
         changes.diff_layout.take();
-        changes.selected().is_some_and(|(set, file)| {
-            set.key == set_key
-                && file.is_some_and(|f| f.path == path && f.uncommitted == uncommitted)
-        })
+        changes.focused()
+            && changes.selected().is_some_and(|(set, file)| {
+                set.key == set_key
+                    && file.is_some_and(|f| f.path == path && f.uncommitted == uncommitted)
+            })
     }
 
     fn request_changes_diff(&mut self, outcome: &mut ClientShellInput) {
-        if let Some(request) = self
-            .changes_overlay_mut()
-            .and_then(|changes| changes.diff_request())
-        {
+        if let Some(request) = self.changes.diff_request() {
             outcome
                 .actions
                 .push(ClientShellAction::ChangesDiff(request));
         }
     }
 
-    fn move_changes_set(&mut self, delta: isize, outcome: &mut ClientShellInput) {
-        let Some(changes) = self.changes_overlay_mut() else {
-            return;
-        };
-        let last = changes.sets.len().saturating_sub(1);
-        let next = changes.selected_set.saturating_add_signed(delta).min(last);
-        if next != changes.selected_set {
-            changes.selected_set = next;
-            changes.selected_file = 0;
+    /// Selects a file by its set and place in it; the preview starts at its top.
+    fn select_changes_file(&mut self, target: (usize, usize), outcome: &mut ClientShellInput) {
+        let changes = &mut self.changes;
+        if target != (changes.selected_set, changes.selected_file) {
+            changes.selected_set = target.0;
+            changes.selected_file = target.1;
             changes.diff_scroll = 0;
             self.request_changes_diff(outcome);
         }
         outcome.repaint = true;
     }
 
+    /// Moves the selection `delta` files through every set, past the headings.
     fn move_changes_file(&mut self, delta: isize, outcome: &mut ClientShellInput) {
-        let Some(changes) = self.changes_overlay_mut() else {
+        let files = self.changes.files();
+        let Some(last) = files.len().checked_sub(1) else {
             return;
         };
-        let count = changes
-            .sets
-            .get(changes.selected_set)
-            .map_or(0, |set| set.files.len());
-        let next = changes
-            .selected_file
-            .saturating_add_signed(delta)
-            .min(count.saturating_sub(1));
-        if next != changes.selected_file {
-            changes.selected_file = next;
-            changes.diff_scroll = 0;
-            self.request_changes_diff(outcome);
-        }
-        outcome.repaint = true;
+        let current = files
+            .iter()
+            .position(|&at| at == (self.changes.selected_set, self.changes.selected_file))
+            .unwrap_or(0);
+        let next = current.saturating_add_signed(delta).min(last);
+        self.select_changes_file(files[next], outcome);
     }
 
     fn scroll_changes_diff(&mut self, delta: isize, outcome: &mut ClientShellInput) {
         let max = self.hits.changes_diff_max_scroll;
-        if let Some(changes) = self.changes_overlay_mut() {
-            changes.diff_scroll = changes.diff_scroll.saturating_add_signed(delta).min(max);
-        }
+        self.changes.diff_scroll = self
+            .changes
+            .diff_scroll
+            .saturating_add_signed(delta)
+            .min(max);
         outcome.repaint = true;
-    }
-
-    /// Moves the focused column by `delta` rows: a set, a file or a line of the diff.
-    fn move_changes_focus(&mut self, delta: isize, outcome: &mut ClientShellInput) {
-        match self.changes_overlay_mut().map(|changes| changes.focus) {
-            Some(ChangesFocus::Sets) => self.move_changes_set(delta, outcome),
-            Some(ChangesFocus::Files) => self.move_changes_file(delta, outcome),
-            Some(ChangesFocus::Diff) => self.scroll_changes_diff(delta, outcome),
-            None => {}
-        }
     }
 
     fn changes_page(&self) -> isize {
-        let height = match self.overlay.as_ref() {
-            Some(ClientShellOverlay::Changes(changes)) if changes.focus != ChangesFocus::Diff => {
-                self.hits.changes_list_height
-            }
-            _ => self.hits.changes_diff_height,
-        };
-        height.saturating_sub(1).max(1) as isize
+        self.hits.changes_diff_height.saturating_sub(1).max(1) as isize
     }
 
     fn set_changes_focus(&mut self, focus: ChangesFocus, outcome: &mut ClientShellInput) {
-        if let Some(changes) = self.changes_overlay_mut() {
-            changes.focus = focus;
-        }
+        self.changes.focus = focus;
         outcome.repaint = true;
     }
 
+    /// A key while the panel has the keys. The changes key hides the panel; another of hall's
+    /// direct keys gives the panes the keys back and does its own job; every other key stays
+    /// with the panel.
     pub(super) fn route_changes_key(
         &mut self,
         key: &crate::input::TerminalKey,
@@ -496,74 +566,103 @@ impl ClientShellState {
     ) {
         use crossterm::event::{KeyEventKind, KeyModifiers};
 
-        if key.kind == KeyEventKind::Release {
+        if key.kind == KeyEventKind::Release || matches!(key.code, KeyCode::Modifier(_)) {
             return;
         }
-        let Some(focus) = self.changes_overlay_mut().map(|changes| changes.focus) else {
+        if self
+            .config
+            .keybinds
+            .keybinds
+            .changes
+            .matches_direct_key(key)
+        {
+            self.hide_changes_panel(outcome);
             return;
-        };
+        }
+        let preview = self.changes.focus == ChangesFocus::Preview;
         let (code, modifiers) = crate::config::normalize_key_combo((key.code, key.modifiers));
         let control = modifiers.contains(KeyModifiers::CONTROL);
         let far = isize::MAX / 2;
         match code {
-            KeyCode::Esc | KeyCode::Char('q') if !control => {
-                self.overlay = None;
-                outcome.repaint = true;
-            }
-            KeyCode::Char('c') if control => {
-                self.overlay = None;
-                outcome.repaint = true;
-            }
-            KeyCode::Tab if modifiers.contains(KeyModifiers::SHIFT) => {
-                self.set_changes_focus(focus.previous(), outcome)
-            }
-            KeyCode::Tab => self.set_changes_focus(focus.next(), outcome),
-            KeyCode::BackTab => self.set_changes_focus(focus.previous(), outcome),
-            KeyCode::Char('r') if !control => self.refresh_changes(outcome),
-            KeyCode::Down | KeyCode::Char('j') if !control => self.move_changes_focus(1, outcome),
-            KeyCode::Up | KeyCode::Char('k') if !control => self.move_changes_focus(-1, outcome),
-            KeyCode::PageDown | KeyCode::Char(' ') => {
-                let page = self.changes_page();
-                self.move_changes_focus(page, outcome);
-            }
+            KeyCode::Esc if preview => self.set_changes_focus(ChangesFocus::List, outcome),
+            KeyCode::Esc => self.unfocus_changes(true, outcome),
+            KeyCode::Char('r') if !control => self.start_changes_scan(outcome),
             KeyCode::Char('d') if control => {
                 let page = self.changes_page();
-                self.move_changes_focus(page / 2 + 1, outcome);
-            }
-            KeyCode::PageUp => {
-                let page = self.changes_page();
-                self.move_changes_focus(-page, outcome);
+                self.scroll_changes_diff(page / 2 + 1, outcome);
             }
             KeyCode::Char('u') if control => {
                 let page = self.changes_page();
-                self.move_changes_focus(-(page / 2 + 1), outcome);
+                self.scroll_changes_diff(-(page / 2 + 1), outcome);
+            }
+            KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') if !control && !preview => {
+                self.set_changes_focus(ChangesFocus::Preview, outcome)
+            }
+            KeyCode::Left | KeyCode::Char('h') if !control && preview => {
+                self.set_changes_focus(ChangesFocus::List, outcome)
+            }
+            KeyCode::Down | KeyCode::Char('j') if !control => {
+                if preview {
+                    self.scroll_changes_diff(1, outcome);
+                } else {
+                    self.move_changes_file(1, outcome);
+                }
+            }
+            KeyCode::Up | KeyCode::Char('k') if !control => {
+                if preview {
+                    self.scroll_changes_diff(-1, outcome);
+                } else {
+                    self.move_changes_file(-1, outcome);
+                }
+            }
+            KeyCode::PageDown | KeyCode::Char(' ') if !control => {
+                let page = self.changes_page();
+                self.scroll_changes_diff(page, outcome);
+            }
+            KeyCode::PageUp => {
+                let page = self.changes_page();
+                self.scroll_changes_diff(-page, outcome);
             }
             KeyCode::Home | KeyCode::Char('g') if !control => {
-                self.move_changes_focus(-far, outcome)
+                if preview {
+                    self.scroll_changes_diff(-far, outcome);
+                } else {
+                    self.move_changes_file(-far, outcome);
+                }
             }
-            KeyCode::End | KeyCode::Char('G') if !control => self.move_changes_focus(far, outcome),
+            KeyCode::End | KeyCode::Char('G') if !control => {
+                if preview {
+                    self.scroll_changes_diff(far, outcome);
+                } else {
+                    self.move_changes_file(far, outcome);
+                }
+            }
             KeyCode::Char('n') if !control => self.move_changes_file(1, outcome),
             KeyCode::Char('p') if !control => self.move_changes_file(-1, outcome),
-            KeyCode::Enter | KeyCode::Right | KeyCode::Char('l')
-                if !control && focus != ChangesFocus::Diff =>
-            {
-                self.set_changes_focus(focus.next(), outcome);
+            _ => {
+                if let Some(binding) =
+                    crate::input::resolve_direct_binding(&self.config.keybinds.keybinds, key)
+                {
+                    self.unfocus_changes(false, outcome);
+                    self.record_binding(binding, outcome);
+                }
             }
-            KeyCode::Left | KeyCode::Char('h') if !control && focus != ChangesFocus::Sets => {
-                self.set_changes_focus(focus.previous(), outcome);
-            }
-            _ => {}
         }
     }
 
+    /// The mouse over the panel, or over the preview while it shows. A click on a file selects
+    /// it and gives the panel the keys; a click on the preview gives it the keys; the wheel moves
+    /// through the files or scrolls the diff. A click elsewhere while the panel has the keys
+    /// gives them back and goes on to what it clicked. True when the panel took the event.
     pub(super) fn route_changes_mouse(
         &mut self,
         mouse: MouseEvent,
         point: (u16, u16),
         outcome: &mut ClientShellInput,
-    ) {
-        let in_sets = super::contains(self.hits.changes_sets, point);
-        let in_files = super::contains(self.hits.changes_files, point);
+    ) -> bool {
+        let in_panel = super::contains(self.hits.changes_panel, point);
+        let in_preview =
+            self.changes.focused() && super::contains(self.hits.changes_preview, point);
         match mouse.kind {
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
                 let delta = if mouse.kind == MouseEventKind::ScrollUp {
@@ -571,38 +670,42 @@ impl ClientShellState {
                 } else {
                     1
                 };
-                if in_sets {
-                    self.move_changes_set(delta, outcome);
-                } else if in_files {
+                if in_panel {
                     self.move_changes_file(delta, outcome);
-                } else {
+                } else if in_preview {
                     self.scroll_changes_diff(delta * 3, outcome);
+                } else {
+                    return false;
                 }
+                true
             }
             MouseEventKind::Down(MouseButton::Left) => {
-                if let Some(index) = hit_index(&self.hits.changes_set_rows, point) {
-                    let current = self
-                        .changes_overlay_mut()
-                        .map_or(0, |changes| changes.selected_set);
-                    self.move_changes_set(index as isize - current as isize, outcome);
-                    self.set_changes_focus(ChangesFocus::Sets, outcome);
-                } else if let Some(index) = hit_index(&self.hits.changes_file_rows, point) {
-                    let current = self
-                        .changes_overlay_mut()
-                        .map_or(0, |changes| changes.selected_file);
-                    self.move_changes_file(index as isize - current as isize, outcome);
-                    self.set_changes_focus(ChangesFocus::Files, outcome);
-                } else if super::contains(self.hits.changes_diff, point) {
-                    self.set_changes_focus(ChangesFocus::Diff, outcome);
+                if in_panel {
+                    let row = self
+                        .hits
+                        .changes_file_rows
+                        .iter()
+                        .find(|(rect, _)| super::contains(*rect, point))
+                        .map(|(_, at)| *at);
+                    if let Some(at) = row {
+                        self.select_changes_file(at, outcome);
+                    }
+                    if self.changes.focused() {
+                        self.set_changes_focus(ChangesFocus::List, outcome);
+                    } else {
+                        self.focus_changes_list(outcome);
+                        self.start_changes_scan(outcome);
+                    }
+                    true
+                } else if in_preview {
+                    self.set_changes_focus(ChangesFocus::Preview, outcome);
+                    true
+                } else {
+                    self.unfocus_changes(false, outcome);
+                    false
                 }
             }
-            _ => {}
+            _ => in_panel || in_preview,
         }
     }
-}
-
-fn hit_index(rows: &[(Rect, usize)], point: (u16, u16)) -> Option<usize> {
-    rows.iter()
-        .find(|(rect, _)| super::contains(*rect, point))
-        .map(|(_, index)| *index)
 }

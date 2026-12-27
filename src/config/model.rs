@@ -357,7 +357,8 @@ pub struct KeysConfig {
     pub goto: BindingConfig,
     /// Open the session navigator searching, the last pane highlighted. Default: "prefix+a"
     pub quick_switch: BindingConfig,
-    /// Open the Changes view: unlanded errand branches and uncommitted edits. Default: "prefix+d"
+    /// Show and focus the Changes panel, or hide it when it has the keys.
+    /// Default: ["ctrl+shift+g", "prefix+d"]
     pub changes: BindingConfig,
     /// Move workspace selection up in navigate mode. Default: "up".
     pub navigate_workspace_up: BindingConfig,
@@ -926,6 +927,9 @@ pub struct UiConfig {
     pub sidebar_collapsed_mode: SidebarCollapsedModeConfig,
     /// Terminal width at or below which Herdr uses the mobile single-column layout. Default: 64.
     pub mobile_width_threshold: u16,
+    /// hall: the Changes panel's width (columns), at least 24. It narrows to leave the panes 40
+    /// columns and is left out when that leaves it fewer than 24. Default: 40.
+    pub changes_width: u16,
     /// Capture mouse input for Herdr's mouse UI. Default: true.
     pub mouse_capture: bool,
     /// Copy text selected with the mouse. Default: true.
@@ -1143,8 +1147,8 @@ impl Default for KeysConfig {
                 "cmd+shift+a".into(),
                 "ctrl+shift+a".into(),
             ]),
-            // hall: the Changes view, a read-only pull request view of the work in this hall.
-            changes: BindingConfig::one("prefix+d"),
+            // hall: the Changes panel, a read-only pull request view of the work in this hall.
+            changes: BindingConfig::Many(vec!["ctrl+shift+g".into(), "prefix+d".into()]),
             navigate_workspace_up: BindingConfig::one("up"),
             navigate_workspace_down: BindingConfig::one("down"),
             navigate_pane_left: BindingConfig::one("h"),
@@ -1218,6 +1222,7 @@ impl Default for UiConfig {
             sidebar_start_collapsed: false,
             sidebar_collapsed_mode: SidebarCollapsedModeConfig::Compact,
             mobile_width_threshold: DEFAULT_MOBILE_WIDTH_THRESHOLD,
+            changes_width: 40,
             mouse_capture: true,
             copy_on_select: true,
             host_cursor: HostCursorModeConfig::Auto,

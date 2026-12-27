@@ -259,6 +259,8 @@ Hall is a modified version of herdr v0.9.0 (commit b99002ac99b09e00b4ca692436cb1
 
 ## Changes view (2026-12-27)
 
+The full-screen overlay below was replaced the same day by the Changes panel (next section); the rows here say what the view added, and the panel's rows what it is now.
+
 | File | Change |
 |---|---|
 | `src/config/model.rs` | `keys.changes`, default `prefix+d`. |
@@ -278,7 +280,6 @@ Hall is a modified version of herdr v0.9.0 (commit b99002ac99b09e00b4ca692436cb1
 | `src/client/shell/overlays.rs` | The Changes view is drawn by `changes_render`, and its geometry returned with the overlay; its diff layout type is passed up to the view's state, which keeps it between frames. |
 | `src/client/shell/render.rs` | Passes the Changes view's diff layout type on to the shell, where the view's state keeps it. |
 | `src/client/shell/composition.rs` | The view's geometry goes to the hit map, and its diff scroll is set to the row the diff was drawn from: kept within the diff, at the same text after a resize, and left alone while the diff column is not drawn. |
-| `src/client/shell/overlay_input.rs` | Keys go to the Changes view while it is open. |
 | `src/client/shell/mouse.rs` | The mouse goes to the Changes view while it is open: the wheel scrolls the column under it, a click selects a set or a file. |
 | `src/client/shell/input_source.rs` | The Changes view asks for ASCII input, as the help does, for its letter keys. |
 | `src/client/shell/tests/mod.rs` | The `changes` test module. |
@@ -286,3 +287,28 @@ Hall is a modified version of herdr v0.9.0 (commit b99002ac99b09e00b4ca692436cb1
 | `tests/fixtures/endpoint-method-shapes-v1.json` | The shape digest of `pane.list`, newly advertised on the client's lane; every existing method's shape is unchanged. |
 | `docs/next/website/src/data/config-reference.json` | `keys.changes`. |
 | `docs/next/website/src/content/docs/keyboard.mdx` | The Changes view: what it lists (an errand's uncommitted edits under its commits, untracked symlinks, repositories and directories), its keys, its narrow layouts, long lines wrapped at spaces; a landed errand shows only its worktree's uncommitted edits. |
+
+## Changes panel (2026-12-27)
+
+The Changes view becomes a panel on the right edge, full height beside the panes, as a code editor's source control bar; the full-screen overlay is gone.
+
+| File | Change |
+|---|---|
+| `src/config/model.rs` | `keys.changes` defaults to `ctrl+shift+g` and `prefix+d`; `[ui] changes_width`, default 40. |
+| `src/config/keybinds.rs` | The test of `keys.changes`' default covers both keys. |
+| `src/main.rs` | The default config text gives both keys and `changes_width`. |
+| `src/client/mod.rs` | A panel shown at start scans once the reeve listing arrives. |
+| `src/client/shell/state.rs` | The panel's state on the shell; its rectangle in the layout; its geometry, file rows and preview scroll in the hit map; the input context carries its focus; the `Changes` overlay and its kind are gone. |
+| `src/client/shell/config.rs` | `changes_width`; the layout gives the panel the right edge, narrowed to leave the panes 40 columns and left out below 24; the preference of whether it shows is saved and read back. |
+| `src/client/shell/preferences.rs` | `changes_visible`, whether the panel shows, kept per local endpoint as the sidebar's collapse is. |
+| `src/client/shell/actions.rs` | `Changes` shows the panel and gives it the keys, or hides it when it has them. |
+| `src/client/shell/input.rs` | While the panel has the keys, they go to it (all but the prefix), and text and pastes do not reach a pane; a prefix command other than the changes key gives the panes the keys back first; the direct changes key works from navigate mode; a panel shown at start scans at the first input; no clipboard image goes to a pane under the preview. |
+| `src/client/shell/composition.rs` | Draws the panel, and its preview over the panes while it has the keys, with no pane cursor; its geometry goes to the hit map; where it no longer fits, the panes have the keys again. |
+| `src/client/shell/mouse.rs` | The mouse goes to the panel and its preview first: a click on a file selects it and gives the panel the keys, a click elsewhere gives them back. |
+| `src/client/shell/graphics.rs` | Pane images are hidden under the preview. |
+| `src/client/shell/input_source.rs` | The panel asks for ASCII input while it has the keys. |
+| `src/client/shell/overlays.rs` | Passes the panel's drawing on; no overlay for the Changes view. |
+| `src/client/shell/render.rs` | Passes the panel's drawing on to the composition. |
+| `src/input/keybind_help.rs` | The help names the Changes panel. |
+| `docs/next/website/src/data/config-reference.json` | `keys.changes`' new default; `ui.changes_width`. |
+| `docs/next/website/src/content/docs/keyboard.mdx` | The Changes panel: its keys, focus, preview and width. |

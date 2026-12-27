@@ -1,86 +1,82 @@
-//! hall: drawing the Changes view: sets, files and a unified diff in up to three columns.
+//! hall: drawing the Changes panel on the right edge, and its preview: the selected file's
+//! unified diff over the panes to the panel's left.
 
 use super::*;
 use crate::client::changes::{ChangeSet, ChangedFile, DiffLine, DiffLineKind, FileDiff};
-use crate::client::shell::changes::{diff_key, ChangesFocus, ClientChangesOverlay};
+use crate::client::shell::changes::{diff_key, ChangesFocus, ClientChangesPanel};
 
-/// Where the view drew what the mouse and the keys need to know.
+/// A file row drawn, with its set and its place in that set.
+pub(crate) type FileRowHit = (Rect, (usize, usize));
+
+/// Where the panel drew what the mouse and the keys need to know.
 #[derive(Debug, Default)]
-pub(crate) struct ChangesRender {
-    pub(crate) sets: Rect,
-    pub(crate) files: Rect,
-    pub(crate) diff: Rect,
-    pub(crate) set_rows: Vec<(Rect, usize)>,
-    pub(crate) file_rows: Vec<(Rect, usize)>,
-    pub(crate) list_height: usize,
+pub(crate) struct ChangesPanelRender {
+    pub(crate) panel: Rect,
+    pub(crate) preview: Rect,
+    pub(crate) file_rows: Vec<FileRowHit>,
+    /// The first row of the file list drawn.
+    pub(crate) list_scroll: usize,
     pub(crate) diff_height: usize,
     pub(crate) diff_max_scroll: usize,
-    /// The row the diff was drawn from; none when its column was not drawn, so a hidden diff
-    /// keeps its place.
+    /// The row the diff was drawn from; none when no preview was drawn, so it keeps its place.
     pub(crate) diff_scroll: Option<usize>,
 }
 
-/// Columns shown at an inner width: all three from 100 columns, a list and the diff from 56,
-/// else the focused column alone.
-fn columns(width: u16, focus: ChangesFocus) -> Vec<(ChangesFocus, u16)> {
-    let clamp = |share: u16, min: u16, max: u16| (width * share / 100).clamp(min, max);
-    if width >= 100 {
-        let sets = clamp(24, 26, 44);
-        let files = clamp(28, 28, 52);
-        let diff = width.saturating_sub(sets + files + 2);
-        vec![
-            (ChangesFocus::Sets, sets),
-            (ChangesFocus::Files, files),
-            (ChangesFocus::Diff, diff),
-        ]
-    } else if width >= 56 {
-        let list = if focus == ChangesFocus::Sets {
-            ChangesFocus::Sets
-        } else {
-            ChangesFocus::Files
-        };
-        let list_width = clamp(40, 22, 38);
-        vec![
-            (list, list_width),
-            (ChangesFocus::Diff, width.saturating_sub(list_width + 1)),
-        ]
-    } else {
-        vec![(focus, width)]
-    }
-}
-
-pub(super) fn render_changes_overlay(
+/// Draws the panel in `area` and, while it has the keys, the preview in `preview`.
+pub(crate) fn render_changes_panel(
     b: &mut Buffer,
-    o: &ClientChangesOverlay,
+    area: Rect,
+    preview: Option<Rect>,
+    o: &ClientChangesPanel,
+    focus_key: Option<&str>,
     p: &Palette,
-) -> Option<OverlayRender> {
-    let a = b.area;
-    let mx = (a.width / 40).max(1);
-    let my = (a.height / 20).max(1);
-    let outer = Rect::new(
-        a.x + mx.min(a.width / 2),
-        a.y + my.min(a.height / 2),
-        a.width.saturating_sub(mx * 2).max(4),
-        a.height.saturating_sub(my * 2).max(4),
-    );
-    let inner = panel(b, outer, p.accent, p.panel_bg)?;
+) -> ChangesPanelRender {
+    let mut render = ChangesPanelRender {
+        panel: area,
+        ..ChangesPanelRender::default()
+    };
     let base = Style::default()
-        .bg(p.panel_bg)
+        .bg(p.sidebar_bg)
         .remove_modifier(Modifier::DIM);
-    render_header(b, inner, o, base, p);
-    if inner.height < 4 {
-        return Some(OverlayRender::default());
+    b.set_style(area, base);
+    // A rule down its left edge, as the left sidebar has down its right.
+    for y in area.y..area.bottom() {
+        b[(area.x, y)]
+            .set_symbol("│")
+            .set_style(base.fg(p.surface_dim));
     }
+    let inner = Rect::new(
+        area.x + 1,
+        area.y,
+        area.width.saturating_sub(1),
+        area.height,
+    );
+    if inner.width < 4 || inner.height < 4 {
+        return render;
+    }
+    render_panel_header(b, inner, o, base, p);
     let footer_y = inner.bottom() - 1;
-    // The longest key line that fits, so `esc close` always shows.
-    let footer = [
-        " tab column · j/k move · n/p file · g/G ends · pgup/pgdn page · r refresh · esc close",
-        " tab column · j/k move · n/p file · r refresh · esc close",
-        " tab · j/k · n/p · r · esc close",
-    ]
-    .into_iter()
-    .find(|line| display_width(line) <= inner.width)
-    .unwrap_or(" esc close");
+    let footers: &[&str] = match o.focus {
+        ChangesFocus::List => &[
+            " j/k file · enter diff · ^d/^u scroll · r refresh · esc back",
+            " j/k file · enter diff · r · esc back",
+            " j/k · enter diff · esc back",
+            " esc back",
+        ],
+        ChangesFocus::Preview => &[
+            " j/k scroll · n/p file · g/G ends · esc list",
+            " j/k scroll · n/p file · esc list",
+            " esc list",
+        ],
+        ChangesFocus::Off => &[],
+    };
+    let unfocused = focus_key.map(|key| format!(" {key} to look"));
+    let footer = footers
+        .iter()
+        .copied()
+        .chain(unfocused.as_deref())
+        .find(|line| display_width(line) <= inner.width)
+        .unwrap_or("");
     put_text(
         b,
         inner.x,
@@ -89,142 +85,145 @@ pub(super) fn render_changes_overlay(
         footer,
         base.fg(p.overlay0),
     );
-    let body = Rect::new(inner.x, inner.y + 1, inner.width, inner.height - 2);
-    let mut render = ChangesRender::default();
-    let mut x = body.x;
-    let shown = columns(body.width, o.focus);
-    for (index, (column, width)) in shown.iter().enumerate() {
-        if index > 0 {
-            for y in body.y..body.bottom() {
-                b[(x, y)].set_symbol("│").set_style(base.fg(p.surface_dim));
-            }
-            x += 1;
-        }
-        let area = Rect::new(
-            x,
-            body.y,
-            (*width).min(body.right().saturating_sub(x)),
-            body.height,
-        );
-        x = x.saturating_add(*width);
-        let focused = o.focus == *column;
-        match column {
-            ChangesFocus::Sets => {
-                render.sets = area;
-                render.list_height = area.height.saturating_sub(1) as usize;
-                render_sets(b, area, o, focused, base, p, &mut render.set_rows);
-            }
-            ChangesFocus::Files => {
-                render.files = area;
-                render.list_height = area.height.saturating_sub(1) as usize;
-                render_files(b, area, o, focused, base, p, &mut render.file_rows);
-            }
-            ChangesFocus::Diff => {
-                render.diff = area;
-                let (height, max_scroll, scroll) = render_diff(b, area, o, focused, base, p);
-                render.diff_height = height;
-                render.diff_max_scroll = max_scroll;
-                render.diff_scroll = Some(scroll);
+    let body = Rect::new(inner.x, inner.y + 2, inner.width, inner.height - 3);
+    let (scroll, rows) = render_panel_list(b, body, o, base, p);
+    render.list_scroll = scroll;
+    render.file_rows = rows;
+    if let Some(preview) = preview.filter(|area| area.width > 0 && area.height > 1) {
+        let style = Style::default()
+            .bg(p.panel_bg)
+            .remove_modifier(Modifier::DIM);
+        b.set_style(preview, style);
+        // Clear what the panes drew there.
+        for y in preview.y..preview.bottom() {
+            for x in preview.x..preview.right() {
+                b[(x, y)].set_symbol(" ");
             }
         }
+        let (height, max_scroll, scroll) =
+            render_diff(b, preview, o, o.focus == ChangesFocus::Preview, style, p);
+        render.preview = preview;
+        render.diff_height = height;
+        render.diff_max_scroll = max_scroll;
+        render.diff_scroll = Some(scroll);
     }
-    Some(OverlayRender {
-        changes: Some(render),
-        ..OverlayRender::default()
-    })
+    render
 }
 
-fn render_header(b: &mut Buffer, inner: Rect, o: &ClientChangesOverlay, base: Style, p: &Palette) {
-    let mut x = put_segment(
-        b,
-        inner.x,
-        inner.y,
-        inner.right(),
-        " changes",
-        base.fg(p.text).add_modifier(Modifier::BOLD),
-    );
+/// The title, the count of files and lines, and the second row's word on loading or a note.
+fn render_panel_header(
+    b: &mut Buffer,
+    inner: Rect,
+    o: &ClientChangesPanel,
+    base: Style,
+    p: &Palette,
+) {
+    let title = if o.focused() {
+        base.fg(p.accent).add_modifier(Modifier::BOLD)
+    } else {
+        base.fg(p.text).add_modifier(Modifier::BOLD)
+    };
+    let right = inner.right();
+    let x = put_segment(b, inner.x, inner.y, right, " Changes", title);
     let files: usize = o
         .sets
         .iter()
         .map(|set| set.files.len() + set.more_files)
         .sum();
-    let summary = format!(
-        "  {} set{} · {} file{}",
-        o.sets.len(),
-        if o.sets.len() == 1 { "" } else { "s" },
-        files,
-        if files == 1 { "" } else { "s" }
+    let added: usize = o
+        .sets
+        .iter()
+        .flat_map(|set| &set.files)
+        .filter_map(|f| f.added)
+        .sum();
+    let removed: usize = o
+        .sets
+        .iter()
+        .flat_map(|set| &set.files)
+        .filter_map(|f| f.removed)
+        .sum();
+    let x = put_segment(
+        b,
+        x,
+        inner.y,
+        right,
+        &format!("  {files} file{} ", if files == 1 { "" } else { "s" }),
+        base.fg(p.overlay1),
     );
-    x = put_segment(b, x, inner.y, inner.right(), &summary, base.fg(p.overlay1));
-    if o.loading {
-        x = put_segment(
-            b,
-            x,
-            inner.y,
-            inner.right(),
-            "  reading git…",
-            base.fg(p.yellow),
-        );
-    }
-    if let Some(note) = o.note.as_deref() {
-        put_segment(
-            b,
-            x,
-            inner.y,
-            inner.right(),
-            &format!("  {note}"),
-            base.fg(p.peach),
-        );
-    }
-}
-
-fn column_title(b: &mut Buffer, area: Rect, title: &str, focused: bool, base: Style, p: &Palette) {
-    let style = if focused {
-        base.fg(p.accent).add_modifier(Modifier::BOLD)
+    let x = put_segment(
+        b,
+        x,
+        inner.y,
+        right,
+        &format!("+{added} "),
+        base.fg(p.green),
+    );
+    put_segment(b, x, inner.y, right, &format!("-{removed}"), base.fg(p.red));
+    let (text, color) = if o.loading {
+        (" reading git…".to_owned(), p.yellow)
+    } else if let Some(note) = o.note.as_deref() {
+        (format!(" {note}"), p.peach)
     } else {
-        base.fg(p.overlay1)
+        return;
     };
     put_text(
         b,
-        area.x,
-        area.y,
-        area.width,
-        &fit_end(&format!(" {title}"), area.width as usize),
-        style,
+        inner.x,
+        inner.y + 1,
+        inner.width,
+        &fit_end(&text, inner.width as usize),
+        base.fg(color),
     );
 }
 
-fn row_style(selected: bool, focused: bool, base: Style, p: &Palette) -> Style {
-    match (selected, focused) {
-        (true, true) => base.bg(p.surface1),
-        (true, false) => base.bg(p.surface0),
-        _ => base,
-    }
-}
-
-/// One line of the sets column.
-enum SetRow {
+/// One line of the panel's list.
+enum PanelRow {
+    /// A reeve's name over its errands' sets, or `unowned` over the rest.
     Group(Option<String>),
+    /// A set's label, then its state, file count and lines.
     Label(usize),
     Detail(usize),
+    /// The heading over an errand's uncommitted edits, after its committed files.
+    Uncommitted,
+    File(usize, usize),
+    /// Files a set has past the cap, not listed.
+    More(usize),
 }
 
-fn render_sets(
+fn panel_rows(o: &ClientChangesPanel) -> Vec<PanelRow> {
+    let mut rows = Vec::new();
+    let mut group: Option<Option<&str>> = None;
+    for (index, set) in o.sets.iter().enumerate() {
+        if group != Some(set.group.as_deref()) {
+            group = Some(set.group.as_deref());
+            rows.push(PanelRow::Group(set.group.clone()));
+        }
+        rows.push(PanelRow::Label(index));
+        rows.push(PanelRow::Detail(index));
+        for (file, f) in set.files.iter().enumerate() {
+            if f.uncommitted && !set.files[..file].iter().any(|f| f.uncommitted) {
+                rows.push(PanelRow::Uncommitted);
+            }
+            rows.push(PanelRow::File(index, file));
+        }
+        if set.more_files > 0 {
+            rows.push(PanelRow::More(set.more_files));
+        }
+    }
+    rows
+}
+
+/// Draws the list from where it was scrolled, moved as little as keeps the selected file in
+/// view, with its set's label above it when they fit together. Returns the first row drawn
+/// and the file rows' hits.
+fn render_panel_list(
     b: &mut Buffer,
-    area: Rect,
-    o: &ClientChangesOverlay,
-    focused: bool,
+    body: Rect,
+    o: &ClientChangesPanel,
     base: Style,
     p: &Palette,
-    hits: &mut Vec<(Rect, usize)>,
-) {
-    column_title(b, area, "sets", focused, base, p);
-    let body = Rect::new(
-        area.x,
-        area.y + 1,
-        area.width,
-        area.height.saturating_sub(1),
-    );
+) -> (usize, Vec<FileRowHit>) {
+    let mut hits = Vec::new();
     if o.sets.is_empty() {
         let text = if o.loading {
             " reading git…"
@@ -232,31 +231,46 @@ fn render_sets(
             " no changes in this hall"
         };
         put_text(b, body.x, body.y, body.width, text, base.fg(p.overlay0));
-        return;
+        return (0, hits);
     }
-    let mut rows = Vec::new();
-    let mut group: Option<Option<&str>> = None;
-    for (index, set) in o.sets.iter().enumerate() {
-        if group != Some(set.group.as_deref()) {
-            group = Some(set.group.as_deref());
-            rows.push(SetRow::Group(set.group.clone()));
-        }
-        rows.push(SetRow::Label(index));
-        rows.push(SetRow::Detail(index));
-    }
-    let selected_row = rows
-        .iter()
-        .position(|row| matches!(row, SetRow::Label(index) if *index == o.selected_set))
-        .unwrap_or(0);
+    let rows = panel_rows(o);
     let height = body.height as usize;
-    // Keep the selected set's two lines, and its group's heading when it fits, in view.
-    let offset = (selected_row + 2).saturating_sub(height);
+    let selected = rows
+        .iter()
+        .position(|row| {
+            matches!(row, PanelRow::File(set, file)
+                if (*set, *file) == (o.selected_set, o.selected_file))
+        })
+        .unwrap_or(0);
+    // The set's own heading rows above the selected file, its group's too when directly above.
+    let head = rows[..selected]
+        .iter()
+        .rposition(|row| matches!(row, PanelRow::Label(_)))
+        .map_or(selected, |label| {
+            if label > 0 && matches!(rows[label - 1], PanelRow::Group(_)) {
+                label - 1
+            } else {
+                label
+            }
+        });
+    let mut offset = o.list_scroll.min(rows.len().saturating_sub(height));
+    if selected < offset {
+        offset = if selected - head < height {
+            head
+        } else {
+            selected
+        };
+    }
+    if selected >= offset + height {
+        offset = selected + 1 - height;
+    }
     let width = body.width as usize;
+    let list_focused = o.focus == ChangesFocus::List;
     for (line, row) in rows.iter().skip(offset).take(height).enumerate() {
         let y = body.y + line as u16;
         let rect = Rect::new(body.x, y, body.width, 1);
         match row {
-            SetRow::Group(name) => {
+            PanelRow::Group(name) => {
                 let (text, style) = match name {
                     Some(name) => (name.as_str(), base.fg(p.mauve).add_modifier(Modifier::BOLD)),
                     None => ("unowned", base.fg(p.overlay1).add_modifier(Modifier::BOLD)),
@@ -270,29 +284,47 @@ fn render_sets(
                     style,
                 );
             }
-            SetRow::Label(index) => {
+            PanelRow::Label(index) => {
                 let set = &o.sets[*index];
-                let style = row_style(*index == o.selected_set, focused, base, p);
-                b.set_style(rect, style);
                 put_text(
                     b,
                     rect.x,
                     y,
                     rect.width,
                     &fit_end(&format!("  {}", set.label), width),
-                    style.fg(p.text),
+                    base.fg(p.text),
                 );
-                hits.push((rect, *index));
             }
-            SetRow::Detail(index) => {
-                let set = &o.sets[*index];
-                let style = row_style(*index == o.selected_set, focused, base, p);
-                b.set_style(rect, style);
-                render_set_detail(b, rect, set, style, p);
-                hits.push((rect, *index));
+            PanelRow::Detail(index) => render_set_detail(b, rect, &o.sets[*index], base, p),
+            PanelRow::Uncommitted => put_text(
+                b,
+                rect.x,
+                y,
+                rect.width,
+                &fit_end("    uncommitted", width),
+                base.fg(p.peach).add_modifier(Modifier::BOLD),
+            ),
+            PanelRow::File(set, file) => {
+                let selected = (*set, *file) == (o.selected_set, o.selected_file);
+                let style = match (selected, list_focused) {
+                    (true, true) => base.bg(p.surface1),
+                    (true, false) => base.bg(p.surface0),
+                    _ => base,
+                };
+                render_file_row(b, rect, &o.sets[*set].files[*file], style, p);
+                hits.push((rect, (*set, *file)));
             }
+            PanelRow::More(count) => put_text(
+                b,
+                rect.x,
+                y,
+                rect.width,
+                &fit_end(&format!("    … {count} more files not listed"), width),
+                base.fg(p.overlay0),
+            ),
         }
     }
+    (offset, hits)
 }
 
 fn render_set_detail(b: &mut Buffer, rect: Rect, set: &ChangeSet, style: Style, p: &Palette) {
@@ -344,123 +376,63 @@ fn counts(file: &ChangedFile) -> Option<(String, String)> {
     Some((format!("+{}", file.added?), format!("-{}", file.removed?)))
 }
 
-/// One line of the files column.
-enum FileRow {
-    /// The heading over an errand's uncommitted edits, after its committed files.
-    Uncommitted,
-    File(usize),
+/// A file's row: its status letter, its path cut from the start so the name shows, and its
+/// `+added -removed` at the right edge (or what it is, when it has no lines).
+fn render_file_row(b: &mut Buffer, rect: Rect, file: &ChangedFile, style: Style, p: &Palette) {
+    let y = rect.y;
+    let width = rect.width as usize;
+    b.set_style(rect, style);
+    let (plus, minus) = match file.special {
+        Some(special) => (special.short().to_owned(), String::new()),
+        None => counts(file).unwrap_or_else(|| ("bin".to_owned(), String::new())),
+    };
+    let counts_width = plus.len() + minus.len() + usize::from(!minus.is_empty()) + 1;
+    let path_width = width.saturating_sub(5 + counts_width);
+    let x = put_segment(
+        b,
+        rect.x,
+        y,
+        rect.right(),
+        &format!("   {} ", file.status),
+        style
+            .fg(status_color(file.status, p))
+            .add_modifier(Modifier::BOLD),
+    );
+    put_segment(
+        b,
+        x,
+        y,
+        rect.right(),
+        &fit_start(&file.path, path_width),
+        style.fg(p.text),
+    );
+    let counts_x = rect.right().saturating_sub(counts_width as u16);
+    if minus.is_empty() {
+        put_segment(b, counts_x, y, rect.right(), &plus, style.fg(p.overlay0));
+    } else {
+        let x = put_segment(b, counts_x, y, rect.right(), &plus, style.fg(p.green));
+        put_segment(b, x + 1, y, rect.right(), &minus, style.fg(p.red));
+    }
 }
 
-fn render_files(
-    b: &mut Buffer,
-    area: Rect,
-    o: &ClientChangesOverlay,
-    focused: bool,
-    base: Style,
-    p: &Palette,
-    hits: &mut Vec<(Rect, usize)>,
-) {
-    let set = o.sets.get(o.selected_set);
-    column_title(
-        b,
-        area,
-        set.map_or("files", |set| set.label.as_str()),
-        focused,
-        base,
-        p,
-    );
-    let body = Rect::new(
-        area.x,
-        area.y + 1,
-        area.width,
-        area.height.saturating_sub(1),
-    );
-    let Some(set) = set else {
-        return;
-    };
-    let mut file_rows = Vec::with_capacity(set.files.len() + 1);
-    for (index, file) in set.files.iter().enumerate() {
-        if file.uncommitted && !set.files[..index].iter().any(|f| f.uncommitted) {
-            file_rows.push(FileRow::Uncommitted);
-        }
-        file_rows.push(FileRow::File(index));
-    }
-    let selected_row = file_rows
-        .iter()
-        .position(|row| matches!(row, FileRow::File(index) if *index == o.selected_file))
-        .unwrap_or(0);
-    let height = body.height as usize;
-    // Keep the selected file, and the heading just above it when it is the first uncommitted
-    // one, in view.
-    let keep = if selected_row > 0 && matches!(file_rows[selected_row - 1], FileRow::Uncommitted) {
-        selected_row - 1
+fn column_title(b: &mut Buffer, area: Rect, title: &str, focused: bool, base: Style, p: &Palette) {
+    let style = if focused {
+        base.fg(p.accent).add_modifier(Modifier::BOLD)
     } else {
-        selected_row
+        base.fg(p.overlay1).add_modifier(Modifier::BOLD)
     };
-    let offset = (selected_row + 1).saturating_sub(height).min(keep);
-    let width = body.width as usize;
-    let mut rows = 0;
-    for (line, row) in file_rows.iter().skip(offset).take(height).enumerate() {
-        let y = body.y + line as u16;
-        rows += 1;
-        let rect = Rect::new(body.x, y, body.width, 1);
-        let FileRow::File(index) = *row else {
-            put_text(
-                b,
-                rect.x,
-                y,
-                rect.width,
-                &fit_end(" uncommitted", width),
-                base.fg(p.peach).add_modifier(Modifier::BOLD),
-            );
-            continue;
-        };
-        let file = &set.files[index];
-        let style = row_style(index == o.selected_file, focused, base, p);
-        b.set_style(rect, style);
-        let (plus, minus) = match file.special {
-            Some(special) => (special.short().to_owned(), String::new()),
-            None => counts(file).unwrap_or_else(|| ("bin".to_owned(), String::new())),
-        };
-        let counts_width = plus.len() + minus.len() + usize::from(!minus.is_empty()) + 1;
-        let path_width = width.saturating_sub(3 + counts_width);
-        let x = put_segment(
-            b,
-            rect.x,
-            y,
-            rect.right(),
-            &format!(" {} ", file.status),
-            style
-                .fg(status_color(file.status, p))
-                .add_modifier(Modifier::BOLD),
-        );
-        put_segment(
-            b,
-            x,
-            y,
-            rect.right(),
-            &fit_start(&file.path, path_width),
-            style.fg(p.text),
-        );
-        let counts_x = rect.right().saturating_sub(counts_width as u16);
-        if minus.is_empty() {
-            put_segment(b, counts_x, y, rect.right(), &plus, style.fg(p.overlay0));
-        } else {
-            let x = put_segment(b, counts_x, y, rect.right(), &plus, style.fg(p.green));
-            put_segment(b, x + 1, y, rect.right(), &minus, style.fg(p.red));
-        }
-        hits.push((rect, index));
-    }
-    if set.more_files > 0 && rows < height {
-        put_text(
-            b,
-            body.x,
-            body.y + rows as u16,
-            body.width,
-            &format!(" … {} more files not listed", set.more_files),
-            base.fg(p.overlay0),
-        );
-    }
+    b.set_style(
+        Rect::new(area.x, area.y, area.width, 1),
+        base.bg(p.surface0),
+    );
+    put_text(
+        b,
+        area.x,
+        area.y,
+        area.width,
+        &fit_end(&format!(" {title}"), area.width as usize),
+        style.bg(p.surface0),
+    );
 }
 
 /// Draws the selected file's diff; returns the rows its lines get, how far they scroll, and
@@ -468,25 +440,26 @@ fn render_files(
 fn render_diff(
     b: &mut Buffer,
     area: Rect,
-    o: &ClientChangesOverlay,
+    o: &ClientChangesPanel,
     focused: bool,
     base: Style,
     p: &Palette,
 ) -> (usize, usize, usize) {
     let file = o.selected().and_then(|(_, file)| file);
-    let title = match file {
-        Some(file) => {
+    let title = match o.selected() {
+        Some((set, Some(file))) => {
             let name = match file.old_path.as_deref() {
                 Some(old) => format!("{old} → {}", file.path),
                 None => file.path.clone(),
             };
-            if file.uncommitted {
-                format!("{name} · uncommitted")
+            let uncommitted = if file.uncommitted {
+                " · uncommitted"
             } else {
-                name
-            }
+                ""
+            };
+            format!("{} {name}{uncommitted} · {}", file.status, set.label)
         }
-        None => "diff".to_owned(),
+        _ => "diff".to_owned(),
     };
     column_title(b, area, &title, focused, base, p);
     let body = Rect::new(
@@ -653,7 +626,8 @@ impl DiffLayout {
         let row = row.min(self.total().saturating_sub(1));
         let (line, _) = self.line_at(row);
         let at = self.row_start(row);
-        let (Some(&first), Some(&end)) = (other.starts.get(line), other.starts.get(line + 1)) else {
+        let (Some(&first), Some(&end)) = (other.starts.get(line), other.starts.get(line + 1))
+        else {
             return 0;
         };
         let within = other.row_starts[first..end].partition_point(|&start| start <= at);
@@ -685,7 +659,9 @@ fn render_diff_lines(
             break;
         }
         let text = if skip > 0 {
-            line.text.get(layout.row_start(scroll)..).unwrap_or_default()
+            line.text
+                .get(layout.row_start(scroll)..)
+                .unwrap_or_default()
         } else {
             line.text.as_str()
         };
@@ -858,14 +834,12 @@ fn pieces(text: &str) -> impl Iterator<Item = Piece<'_>> {
     let graphemes = std::iter::from_fn(move || {
         let rest = text.get(at..).filter(|rest| !rest.is_empty())?;
         let bytes = rest.as_bytes();
-        let len = if bytes[0].is_ascii()
-            && bytes[0] != b'\r'
-            && bytes.get(1).is_none_or(u8::is_ascii)
-        {
-            1
-        } else {
-            rest.graphemes(true).next().map_or(rest.len(), str::len)
-        };
+        let len =
+            if bytes[0].is_ascii() && bytes[0] != b'\r' && bytes.get(1).is_none_or(u8::is_ascii) {
+                1
+            } else {
+                rest.graphemes(true).next().map_or(rest.len(), str::len)
+            };
         let grapheme = (at, &rest[..len]);
         at += len;
         Some(grapheme)
@@ -1017,7 +991,9 @@ mod tests {
                 format!("{} end", heart.repeat(3))
             ]
         );
-        let keycaps: String = ('1'..='5').map(|n| format!("{n}\u{fe0f}\u{20e3}")).collect();
+        let keycaps: String = ('1'..='5')
+            .map(|n| format!("{n}\u{fe0f}\u{20e3}"))
+            .collect();
         assert_eq!(
             wrapped(&format!("{keycaps} x"), 5),
             vec![
@@ -1044,10 +1020,7 @@ mod tests {
             (&format!("a{thumb}{family}b {heart}{heart} 漢"), 3),
         ] {
             let rows = wrapped(text, width);
-            assert!(
-                rows.iter().all(|row| drawn_width(row) <= width),
-                "{rows:?}"
-            );
+            assert!(rows.iter().all(|row| drawn_width(row) <= width), "{rows:?}");
             assert_eq!(rows.concat().replace(' ', ""), text.replace(' ', ""));
         }
     }
@@ -1057,7 +1030,10 @@ mod tests {
         let lines = [
             "var a=function(b){return b*2};".repeat(40),
             format!(" x \t\tlet {} and so\u{7} on 漢字漢字", "word ".repeat(30)),
-            format!("{}\u{2764}\u{fe0f} 1\u{fe0f}\u{20e3}", "\u{1f44d}\u{1f3fd}".repeat(9)),
+            format!(
+                "{}\u{2764}\u{fe0f} 1\u{fe0f}\u{20e3}",
+                "\u{1f44d}\u{1f3fd}".repeat(9)
+            ),
             "  ".into(),
             String::new(),
         ];

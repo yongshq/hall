@@ -1610,14 +1610,17 @@ next_tab = "prefix+n"
     }
 
     #[test]
-    fn changes_defaults_to_prefix_d() {
+    fn changes_defaults_to_ctrl_shift_g_and_prefix_d() {
         let kb = Config::default().keybinds();
         assert_eq!(
             binding_triggers(&kb.changes),
-            vec![BindingTrigger::Prefix((
-                KeyCode::Char('d'),
-                KeyModifiers::empty()
-            ))]
+            vec![
+                BindingTrigger::Direct((
+                    KeyCode::Char('g'),
+                    KeyModifiers::CONTROL | KeyModifiers::SHIFT
+                )),
+                BindingTrigger::Prefix((KeyCode::Char('d'), KeyModifiers::empty())),
+            ]
         );
     }
 

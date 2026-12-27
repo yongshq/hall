@@ -39,7 +39,7 @@ impl ClientShellState {
                     return;
                 }
                 if action == crate::input::KeybindAction::Changes {
-                    self.open_changes_overlay(outcome);
+                    self.toggle_changes_panel(outcome);
                     return;
                 }
                 if action == crate::input::KeybindAction::Help {

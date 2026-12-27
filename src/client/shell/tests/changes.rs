@@ -1,13 +1,19 @@
-//! hall: the Changes view: what a scan looks at, its keys, and how it draws.
+//! hall: the Changes panel: what a scan looks at, its keys and focus, its layout, and how it
+//! and its preview draw.
 
-use super::reeve_tree::{compose, rows};
+use super::reeve_tree::rows;
 use super::*;
 use crate::client::changes::{
     ChangeSet, ChangeSource, ChangedFile, ChangesScanRequest, DiffLine, DiffLineKind, FileDiff,
 };
 use crate::client::reeve_listing::ReeveListing;
-use crate::client::shell::changes::{changes_scan_request, ChangesFocus, ClientChangesOverlay};
+use crate::client::shell::changes::{changes_scan_request, ChangesFocus, ClientChangesPanel};
+use crossterm::event::{KeyModifiers, MouseButton, MouseEventKind};
 use std::path::PathBuf;
+
+/// ctrl+shift+g as a terminal with the kitty keyboard protocol sends it.
+const CTRL_SHIFT_G: &[u8] = b"\x1b[103;6u";
+const WIDE: (u16, u16) = (160, 40);
 
 fn errand_with_work(
     id: &str,
@@ -195,291 +201,6 @@ fn lib_diff() -> FileDiff {
     }
 }
 
-fn changes_of(state: &ClientShellState) -> &ClientChangesOverlay {
-    match state.overlay.as_ref() {
-        Some(ClientShellOverlay::Changes(changes)) => changes,
-        other => panic!("expected the Changes view, got {other:?}"),
-    }
-}
-
-fn scans(actions: &[ClientShellAction]) -> Vec<&ChangesScanRequest> {
-    actions
-        .iter()
-        .filter_map(|action| match action {
-            ClientShellAction::ChangesScan(request) => Some(request),
-            _ => None,
-        })
-        .collect()
-}
-
-fn diff_paths(outcome: &ClientShellInput) -> Vec<String> {
-    outcome
-        .actions
-        .iter()
-        .filter_map(|action| match action {
-            ClientShellAction::ChangesDiff(request) => Some(request.file.path.clone()),
-            _ => None,
-        })
-        .collect()
-}
-
-/// Answers the server's pane list the view asked for, with panes standing in `cwds`; returns
-/// the scan the answer starts.
-fn answer_pane_list(
-    state: &mut ClientShellState,
-    outcome: &ClientShellInput,
-    cwds: &[&str],
-) -> ChangesScanRequest {
-    let (boot_id, request_id) = outcome
-        .actions
-        .iter()
-        .find_map(|action| match action {
-            ClientShellAction::Endpoint {
-                boot_id, request, ..
-            } if matches!(request.method, crate::api::schema::Method::PaneList(_)) => {
-                Some((boot_id.clone(), request.id.clone()))
-            }
-            _ => None,
-        })
-        .expect("the view asks the server for its panes");
-    assert!(
-        scans(&outcome.actions).is_empty(),
-        "no scan before the panes"
-    );
-    let panes = cwds
-        .iter()
-        .enumerate()
-        .map(|(index, cwd)| {
-            serde_json::from_value::<crate::api::schema::PaneInfo>(serde_json::json!({
-                "pane_id": format!("w1:p{index}"), "terminal_id": format!("term_{index}"),
-                "workspace_id": "w1", "tab_id": "w1:t1", "focused": false,
-                "cwd": "/launched/here", "foreground_cwd": cwd,
-                "agent_status": "unknown", "revision": 0
-            }))
-            .expect("pane info")
-        })
-        .collect();
-    let (repaint, actions) = state.handle_endpoint_result(
-        &boot_id,
-        &request_id,
-        Ok(crate::api::schema::ResponseResult::PaneList { panes }),
-    );
-    assert!(repaint);
-    let scan = scans(&actions);
-    assert_eq!(scan.len(), 1, "the panes start one scan");
-    scan[0].clone()
-}
-
-/// A hall with the Changes view open on prefix+d and its first scan in.
-fn opened() -> ClientShellState {
-    let mut state = super::reeve_tree::reeve_state(super::reeve_tree::listing());
-    assert!(state.handle_input_bytes(b"\x02").actions.is_empty());
-    let open = state.handle_input_bytes(b"d");
-    assert!(open.repaint);
-    let scan = answer_pane_list(&mut state, &open, &["/r/site", "/r/hall"]);
-    // The server's live working directories, not the snapshot's, are the folders.
-    assert_eq!(
-        scan.folders,
-        vec![
-            PathBuf::from("/r/site"),
-            PathBuf::from("/launched/here"),
-            PathBuf::from("/r/hall"),
-        ]
-    );
-    let generation = scan.generation;
-    assert!(changes_of(&state).loading);
-    // A late result of another scan is dropped.
-    assert_eq!(
-        state.receive_changes_scan(generation + 1000, sets()),
-        (false, None)
-    );
-    assert!(changes_of(&state).sets.is_empty());
-    let (repaint, diff) = state.receive_changes_scan(generation, sets());
-    assert!(repaint);
-    assert_eq!(diff.expect("the first file's diff").file.path, "src/lib.rs");
-    assert!(state.receive_changes_diff(
-        generation,
-        "errand:ansel-fix",
-        "src/lib.rs",
-        false,
-        lib_diff()
-    ));
-    state
-}
-
-#[test]
-fn prefix_d_opens_the_view_and_the_keys_walk_sets_files_and_the_diff() {
-    let mut state = opened();
-    assert!(!changes_of(&state).loading);
-    assert_eq!(changes_of(&state).focus, ChangesFocus::Sets);
-
-    // n moves to the next file, whose diff is asked for; p comes back to one already read.
-    let next = state.handle_input_bytes(b"n");
-    assert_eq!(diff_paths(&next), vec!["assets/logo.png".to_owned()]);
-    assert_eq!(changes_of(&state).selected_file, 1);
-    let back = state.handle_input_bytes(b"p");
-    assert!(diff_paths(&back).is_empty());
-    assert_eq!(changes_of(&state).selected_file, 0);
-
-    // j in the sets column moves to the next set, at its first file.
-    let down = state.handle_input_bytes(b"j");
-    assert_eq!(changes_of(&state).selected_set, 1);
-    assert_eq!(diff_paths(&down), vec!["src/lib.rs".to_owned()]);
-    state.handle_input_bytes(b"k");
-    assert_eq!(changes_of(&state).selected_set, 0);
-
-    // tab cycles the columns; in the diff, j scrolls only as far as the diff goes.
-    state.handle_input_bytes(b"\t");
-    assert_eq!(changes_of(&state).focus, ChangesFocus::Files);
-    state.handle_input_bytes(b"\t");
-    assert_eq!(changes_of(&state).focus, ChangesFocus::Diff);
-    compose(&mut state);
-    state.handle_input_bytes(b"G");
-    compose(&mut state);
-    assert_eq!(
-        changes_of(&state).diff_scroll,
-        0,
-        "six lines fit, so none scroll"
-    );
-    state.handle_input_bytes(b"\t");
-    assert_eq!(changes_of(&state).focus, ChangesFocus::Sets);
-
-    // r scans again; a stale diff does not land after it.
-    let refresh = state.handle_input_bytes(b"r");
-    let generation = answer_pane_list(&mut state, &refresh, &[]).generation;
-    assert!(changes_of(&state).loading);
-    assert!(changes_of(&state).diffs.is_empty());
-    assert!(!state.receive_changes_diff(
-        generation - 1,
-        "errand:ansel-fix",
-        "src/lib.rs",
-        false,
-        lib_diff()
-    ));
-    assert!(changes_of(&state).diffs.is_empty());
-
-    // esc and q close.
-    state.handle_input_bytes(b"\x1b");
-    assert!(state.overlay.is_none());
-    state.handle_input_bytes(b"\x02");
-    state.handle_input_bytes(b"d");
-    state.handle_input_bytes(b"q");
-    assert!(state.overlay.is_none());
-}
-
-#[test]
-fn the_global_menu_and_the_help_list_the_view() {
-    let state = opened();
-    let snapshot = state.snapshot.as_deref().expect("snapshot");
-    assert!(super::super::global_menu::global_menu_items(snapshot)
-        .iter()
-        .any(|(label, action)| *label == "changes"
-            && *action
-                == super::super::global_menu::ClientGlobalMenuAction::Binding(
-                    crate::input::KeybindAction::Changes
-                )));
-    let help = crate::input::keybind_help_groups(
-        &state.config.keybinds.keybinds,
-        state.config.keybinds.prefix,
-    );
-    assert!(help.iter().any(|(_, entries)| entries
-        .iter()
-        .any(|entry| entry.0 == "prefix+d" && entry.1.starts_with("changes"))));
-}
-
-#[test]
-fn the_view_draws_sets_by_reeve_files_with_counts_and_a_numbered_diff() {
-    let mut state = opened();
-    let frame = state.compose(140, 30).expect("composed frame");
-    let screen = rows(&frame).join("\n");
-    for expected in [
-        " changes  2 sets · 4 files",
-        " ansel",
-        "  hall: ansel-fix, 2 commits",
-        "working · 2 files +2 -1",
-        " unowned",
-        "  site: uncommitted",
-        " M src/lib.rs",
-        "+2 -1",
-        " A assets/logo.png",
-        "bin",
-        " @@ -9,3 +9,4 @@ fn main()",
-        " 9  9  let a = 1;",
-        "10    -let b = 2;",
-        "   10 +let b = 3;",
-        "   11 +let c = 4;",
-        "esc close",
-    ] {
-        assert!(screen.contains(expected), "{expected:?} not in:\n{screen}");
-    }
-
-    // The diff's colours: added green, removed red.
-    let palette = &state.config.palette;
-    let fg_of = |needle: &str| {
-        let width = frame.width as usize;
-        let needle: Vec<&str> = needle.split("").filter(|s| !s.is_empty()).collect();
-        frame
-            .cells
-            .chunks(width)
-            .find_map(|row| {
-                (0..row.len().saturating_sub(needle.len())).find_map(|x| {
-                    row[x..x + needle.len()]
-                        .iter()
-                        .zip(&needle)
-                        .all(|(cell, symbol)| cell.symbol == *symbol)
-                        .then(|| row[x].fg)
-                })
-            })
-            .expect("drawn")
-    };
-    assert_eq!(
-        fg_of("+let b = 3;"),
-        crate::protocol::color_to_u32(palette.green)
-    );
-    assert_eq!(
-        fg_of("-let b = 2;"),
-        crate::protocol::color_to_u32(palette.red)
-    );
-
-    // A binary file says so.
-    state.handle_input_bytes(b"n");
-    let generation = changes_of(&state).generation;
-    state.receive_changes_diff(
-        generation,
-        "errand:ansel-fix",
-        "assets/logo.png",
-        false,
-        FileDiff {
-            binary: true,
-            ..FileDiff::default()
-        },
-    );
-    let screen = rows(&state.compose(140, 30).expect("frame")).join("\n");
-    assert!(screen.contains("binary, not shown"), "{screen}");
-}
-
-#[test]
-fn a_narrow_view_drops_to_a_list_and_the_diff_then_one_column() {
-    let mut state = opened();
-    let screen = rows(&state.compose(80, 24).expect("frame")).join("\n");
-    assert!(screen.contains("hall: ansel-fix"), "{screen}");
-    assert!(screen.contains("let b = 3;"), "{screen}");
-    assert!(!screen.contains(" M src/lib.rs"), "{screen}");
-    assert!(
-        screen.contains("esc close"),
-        "the narrow footer keeps esc close:\n{screen}"
-    );
-
-    state.handle_input_bytes(b"\t");
-    let screen = rows(&state.compose(80, 24).expect("frame")).join("\n");
-    assert!(screen.contains(" M src/lib.rs"), "{screen}");
-    assert!(screen.contains("let b = 3;"), "{screen}");
-
-    let screen = rows(&state.compose(50, 20).expect("frame")).join("\n");
-    assert!(screen.contains(" M src/lib.rs"), "{screen}");
-    assert!(!screen.contains("let b = 3;"), "{screen}");
-}
-
 #[test]
 fn a_scan_passes_each_errand_s_copy_and_keeps_a_landed_one_that_has_a_copy() {
     let mut listing = listing();
@@ -532,14 +253,618 @@ fn a_scan_passes_each_errand_s_copy_and_keeps_a_landed_one_that_has_a_copy() {
     );
 }
 
-/// The Changes view opened on `sets`; returns it with its scan's generation.
+fn changes_of(state: &ClientShellState) -> &ClientChangesPanel {
+    &state.changes
+}
+
+fn scans(actions: &[ClientShellAction]) -> Vec<&ChangesScanRequest> {
+    actions
+        .iter()
+        .filter_map(|action| match action {
+            ClientShellAction::ChangesScan(request) => Some(request),
+            _ => None,
+        })
+        .collect()
+}
+
+fn diff_paths(outcome: &ClientShellInput) -> Vec<String> {
+    outcome
+        .actions
+        .iter()
+        .filter_map(|action| match action {
+            ClientShellAction::ChangesDiff(request) => Some(request.file.path.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The panes a key reached: the pane of each input message it sent.
+fn pane_inputs(outcome: &ClientShellInput) -> Vec<String> {
+    outcome
+        .requests
+        .iter()
+        .filter_map(|message| match message {
+            ClientMessage::ClientShellPaneInput { pane_id, .. } => Some(pane_id.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The panes a key asked the server to focus.
+fn pane_focuses(outcome: &ClientShellInput) -> Vec<String> {
+    outcome
+        .actions
+        .iter()
+        .filter_map(|action| match action {
+            ClientShellAction::Endpoint { request, .. } => match &request.method {
+                crate::api::schema::Method::PaneFocus(target) => Some(target.pane_id.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// Sends `bytes`; when they show or hide the panel, the server's surface at the new size
+/// arrives, as it would after the resize.
+fn press(state: &mut ClientShellState, bytes: &[u8]) -> ClientShellInput {
+    let outcome = state.handle_input_bytes(bytes);
+    if outcome.resize {
+        state.set_pane_surface(surface());
+    }
+    outcome
+}
+
+fn frame_at(state: &mut ClientShellState, (cols, rows): (u16, u16)) -> FrameData {
+    state.compose(cols, rows).expect("composed frame")
+}
+
+fn screen_at(state: &mut ClientShellState, size: (u16, u16)) -> String {
+    rows(&frame_at(state, size)).join("\n")
+}
+
+/// Answers the server's pane list the panel asked for, with panes standing in `cwds`; returns
+/// the scan the answer starts.
+fn answer_pane_list(
+    state: &mut ClientShellState,
+    outcome: &ClientShellInput,
+    cwds: &[&str],
+) -> ChangesScanRequest {
+    let (boot_id, request_id) = outcome
+        .actions
+        .iter()
+        .find_map(|action| match action {
+            ClientShellAction::Endpoint {
+                boot_id, request, ..
+            } if matches!(request.method, crate::api::schema::Method::PaneList(_)) => {
+                Some((boot_id.clone(), request.id.clone()))
+            }
+            _ => None,
+        })
+        .expect("the panel asks the server for its panes");
+    assert!(
+        scans(&outcome.actions).is_empty(),
+        "no scan before the panes"
+    );
+    let panes = cwds
+        .iter()
+        .enumerate()
+        .map(|(index, cwd)| {
+            serde_json::from_value::<crate::api::schema::PaneInfo>(serde_json::json!({
+                "pane_id": format!("w1:p{index}"), "terminal_id": format!("term_{index}"),
+                "workspace_id": "w1", "tab_id": "w1:t1", "focused": false,
+                "cwd": "/launched/here", "foreground_cwd": cwd,
+                "agent_status": "unknown", "revision": 0
+            }))
+            .expect("pane info")
+        })
+        .collect();
+    let (repaint, actions) = state.handle_endpoint_result(
+        &boot_id,
+        &request_id,
+        Ok(crate::api::schema::ResponseResult::PaneList { panes }),
+    );
+    assert!(repaint);
+    let scan = scans(&actions);
+    assert_eq!(scan.len(), 1, "the panes start one scan");
+    scan[0].clone()
+}
+
+/// A hall drawn wide, with the Changes panel opened on ctrl+shift+g and its first scan in.
+fn opened() -> ClientShellState {
+    let mut state = super::reeve_tree::reeve_state(super::reeve_tree::listing());
+    frame_at(&mut state, WIDE);
+    let open = press(&mut state, CTRL_SHIFT_G);
+    assert!(open.repaint && open.resize);
+    assert!(
+        pane_inputs(&open).is_empty(),
+        "the key never reaches the pane"
+    );
+    let scan = answer_pane_list(&mut state, &open, &["/r/site", "/r/hall"]);
+    // The server's live working directories, not the snapshot's, are the folders.
+    assert_eq!(
+        scan.folders,
+        vec![
+            PathBuf::from("/r/site"),
+            PathBuf::from("/launched/here"),
+            PathBuf::from("/r/hall"),
+        ]
+    );
+    let generation = scan.generation;
+    assert!(changes_of(&state).loading);
+    // A late result of another scan is dropped.
+    assert_eq!(
+        state.receive_changes_scan(generation + 1000, sets()),
+        (false, None)
+    );
+    assert!(changes_of(&state).sets.is_empty());
+    let (repaint, diff) = state.receive_changes_scan(generation, sets());
+    assert!(repaint);
+    assert_eq!(diff.expect("the first file's diff").file.path, "src/lib.rs");
+    assert!(state.receive_changes_diff(
+        generation,
+        "errand:ansel-fix",
+        "src/lib.rs",
+        false,
+        lib_diff()
+    ));
+    state
+}
+
+/// The panel opened on `sets`, its first file's diff not read yet; returns it with its scan's
+/// generation.
 fn opened_with(sets: Vec<ChangeSet>) -> (ClientShellState, u64) {
     let mut state = super::reeve_tree::reeve_state(super::reeve_tree::listing());
-    state.handle_input_bytes(b"\x02");
-    let open = state.handle_input_bytes(b"d");
+    frame_at(&mut state, WIDE);
+    let open = press(&mut state, CTRL_SHIFT_G);
     let generation = answer_pane_list(&mut state, &open, &[]).generation;
     state.receive_changes_scan(generation, sets);
     (state, generation)
+}
+
+#[test]
+fn ctrl_shift_g_and_prefix_d_show_the_panel_and_give_it_the_keys() {
+    // The kitty keyboard protocol's ctrl+shift+g, with the shifted key as the alternate too.
+    for bytes in [CTRL_SHIFT_G, b"\x1b[103:71;6u".as_slice()] {
+        let mut state = super::reeve_tree::reeve_state(super::reeve_tree::listing());
+        frame_at(&mut state, WIDE);
+        press(&mut state, bytes);
+        assert!(changes_of(&state).visible, "{bytes:?}");
+        assert_eq!(changes_of(&state).focus, ChangesFocus::List, "{bytes:?}");
+    }
+    // The fallback for a terminal that cannot send ctrl+shift+g: the prefix, then d.
+    let mut state = super::reeve_tree::reeve_state(super::reeve_tree::listing());
+    frame_at(&mut state, WIDE);
+    press(&mut state, b"\x02");
+    let open = press(&mut state, b"d");
+    assert!(changes_of(&state).visible);
+    assert_eq!(changes_of(&state).focus, ChangesFocus::List);
+    assert!(pane_inputs(&open).is_empty());
+    // prefix+d again hides it, from the panel.
+    press(&mut state, b"\x02");
+    press(&mut state, b"d");
+    assert!(!changes_of(&state).visible);
+    assert_eq!(changes_of(&state).focus, ChangesFocus::Off);
+
+    // From the reeve tree's navigate mode too.
+    let mut state = super::reeve_tree::reeve_state(super::reeve_tree::listing());
+    frame_at(&mut state, WIDE);
+    state.mode = ClientShellMode::Navigate;
+    press(&mut state, CTRL_SHIFT_G);
+    assert_eq!(changes_of(&state).focus, ChangesFocus::List);
+    assert_eq!(state.mode, ClientShellMode::Terminal);
+}
+
+#[test]
+fn enter_esc_esc_and_the_key_again_walk_the_panel_s_focus() {
+    let mut state = opened();
+    assert!(!changes_of(&state).loading);
+    assert_eq!(changes_of(&state).focus, ChangesFocus::List);
+    // While the panel has the keys, none reaches the pane.
+    assert!(pane_inputs(&press(&mut state, b"x")).is_empty());
+
+    // Enter gives the preview the keys, Esc gives them back to the list.
+    press(&mut state, b"\r");
+    assert_eq!(changes_of(&state).focus, ChangesFocus::Preview);
+    press(&mut state, b"\x1b");
+    assert_eq!(changes_of(&state).focus, ChangesFocus::List);
+
+    // Esc in the list gives the pane the keys; the panel stays, the preview closes.
+    let esc = press(&mut state, b"\x1b");
+    assert_eq!(changes_of(&state).focus, ChangesFocus::Off);
+    assert!(changes_of(&state).visible);
+    assert!(!esc.resize, "the panes keep their size");
+    assert!(pane_focuses(&esc).is_empty(), "the focus never moved");
+    assert_eq!(
+        pane_inputs(&press(&mut state, b"x")),
+        vec!["p_a0".to_owned()]
+    );
+    let screen = screen_at(&mut state, WIDE);
+    assert!(!screen.contains("let a = 1;"), "no preview:\n{screen}");
+    assert!(screen.contains("LIVE"), "the pane shows:\n{screen}");
+
+    // The key again, with the panel showing, gives it the keys and reads git again.
+    let focus = press(&mut state, CTRL_SHIFT_G);
+    assert_eq!(changes_of(&state).focus, ChangesFocus::List);
+    assert!(!focus.resize);
+    let generation = answer_pane_list(&mut state, &focus, &[]).generation;
+    assert!(changes_of(&state).loading);
+    // A diff of the scan before does not land.
+    assert!(!state.receive_changes_diff(
+        generation - 1,
+        "errand:ansel-fix",
+        "src/lib.rs",
+        false,
+        lib_diff()
+    ));
+    // And once more, from the panel, hides it.
+    let hide = press(&mut state, CTRL_SHIFT_G);
+    assert!(hide.resize);
+    assert!(!changes_of(&state).visible);
+    assert_eq!(changes_of(&state).focus, ChangesFocus::Off);
+}
+
+#[test]
+fn esc_gives_the_keys_back_to_the_pane_that_had_them() {
+    let mut state = opened();
+    // The server moved the focus while the panel had the keys.
+    let mut snapshot = super::reeve_tree::hall_dev_snapshot();
+    snapshot.focused_pane_id = Some("p_b0".into());
+    state.set_snapshot(Box::new(snapshot));
+    let esc = press(&mut state, b"\x1b");
+    assert_eq!(changes_of(&state).focus, ChangesFocus::Off);
+    assert_eq!(pane_focuses(&esc), vec!["p_a0".to_owned()]);
+
+    // Hiding the panel with its key gives the keys back the same way.
+    let mut state = opened();
+    let mut snapshot = super::reeve_tree::hall_dev_snapshot();
+    snapshot.focused_pane_id = Some("p_b0".into());
+    state.set_snapshot(Box::new(snapshot));
+    let hide = press(&mut state, CTRL_SHIFT_G);
+    assert_eq!(pane_focuses(&hide), vec!["p_a0".to_owned()]);
+
+    // Another hall command leaves the panel and does its job, from where the focus is.
+    let mut state = opened();
+    press(&mut state, b"\x02");
+    let quick = press(&mut state, b"a");
+    assert_eq!(changes_of(&state).focus, ChangesFocus::Off);
+    assert!(pane_focuses(&quick).is_empty());
+    assert!(matches!(
+        state.overlay,
+        Some(ClientShellOverlay::Navigator(_))
+    ));
+}
+
+#[test]
+fn j_and_k_move_through_every_set_s_files_and_the_preview_follows() {
+    let mut state = opened();
+    // j: the next file, whose diff is asked for; k comes back to one already read.
+    let next = press(&mut state, b"j");
+    assert_eq!(diff_paths(&next), vec!["assets/logo.png".to_owned()]);
+    assert_eq!(
+        (
+            changes_of(&state).selected_set,
+            changes_of(&state).selected_file
+        ),
+        (0, 1)
+    );
+    let back = press(&mut state, b"k");
+    assert!(diff_paths(&back).is_empty());
+    let screen = screen_at(&mut state, WIDE);
+    assert!(
+        screen.contains("M src/lib.rs · hall: ansel-fix"),
+        "{screen}"
+    );
+    assert!(screen.contains("+let b = 3;"), "{screen}");
+
+    // Past a set's last file, j goes on to the next set's first, over its headings.
+    press(&mut state, b"j");
+    let over = press(&mut state, b"j");
+    assert_eq!(
+        (
+            changes_of(&state).selected_set,
+            changes_of(&state).selected_file
+        ),
+        (1, 0)
+    );
+    let request = over
+        .actions
+        .iter()
+        .find_map(|action| match action {
+            ClientShellAction::ChangesDiff(request) => Some(request.clone()),
+            _ => None,
+        })
+        .expect("the next set's file's diff is asked for");
+    assert_eq!(request.set_key, "folder:/r/site");
+    let screen = screen_at(&mut state, WIDE);
+    assert!(
+        screen.contains("M src/lib.rs · site: uncommitted"),
+        "the preview follows:\n{screen}"
+    );
+    assert!(screen.contains("reading diff…"), "{screen}");
+    // G and g go to the last and the first file; n and p step like j and k.
+    press(&mut state, b"g");
+    assert_eq!(changes_of(&state).selected_set, 0);
+    press(&mut state, b"G");
+    assert_eq!(
+        (
+            changes_of(&state).selected_set,
+            changes_of(&state).selected_file
+        ),
+        (1, 1)
+    );
+    press(&mut state, b"p");
+    assert_eq!(changes_of(&state).selected_file, 0);
+}
+
+#[test]
+fn the_panel_draws_sets_by_reeve_files_with_counts_and_the_preview_a_numbered_diff() {
+    let mut state = opened();
+    let frame = frame_at(&mut state, WIDE);
+    let screen = rows(&frame);
+    let panel = state.hits.changes_panel;
+    assert_eq!((panel.x, panel.width), (120, 40), "{panel:?}");
+    let column = |row: &String| row.chars().skip(panel.x as usize).collect::<String>();
+    let panel_screen = screen.iter().map(column).collect::<Vec<_>>().join("\n");
+    for expected in [
+        "│ Changes  4 files +4 -2",
+        "│ ansel",
+        "│  hall: ansel-fix, 2 commits",
+        "│    working · 2 files +2 -1",
+        "│   M src/lib.rs",
+        "│   A assets/logo.png",
+        "│ unowned",
+        "│  site: uncommitted",
+        "esc back",
+    ] {
+        assert!(
+            panel_screen.contains(expected),
+            "{expected:?} not in:\n{panel_screen}"
+        );
+    }
+    let lib = screen
+        .iter()
+        .map(column)
+        .find(|row| row.contains("M src/lib.rs"))
+        .expect("lib row");
+    assert!(lib.trim_end().ends_with("+2 -1"), "{lib:?}");
+    // The preview, over the panes between the two sidebars.
+    let preview = state.hits.changes_preview;
+    assert_eq!(preview, state.layout(WIDE.0, WIDE.1).pane_surface);
+    let whole = screen.join("\n");
+    for expected in [
+        " M src/lib.rs · hall: ansel-fix, 2 commits",
+        " @@ -9,3 +9,4 @@ fn main()",
+        " 9  9  let a = 1;",
+        "10    -let b = 2;",
+        "   10 +let b = 3;",
+        "   11 +let c = 4;",
+    ] {
+        assert!(whole.contains(expected), "{expected:?} not in:\n{whole}");
+    }
+    assert!(
+        !whole.contains("LIVE"),
+        "the preview covers the panes:\n{whole}"
+    );
+    assert!(frame.cursor.is_none(), "no pane cursor under the preview");
+    // The diff's colours: added green, removed red.
+    let palette = &state.config.palette;
+    let fg_of = |needle: &str| {
+        let width = frame.width as usize;
+        let needle: Vec<&str> = needle.split("").filter(|s| !s.is_empty()).collect();
+        frame
+            .cells
+            .chunks(width)
+            .find_map(|row| {
+                (0..row.len().saturating_sub(needle.len())).find_map(|x| {
+                    row[x..x + needle.len()]
+                        .iter()
+                        .zip(&needle)
+                        .all(|(cell, symbol)| cell.symbol == *symbol)
+                        .then(|| row[x].fg)
+                })
+            })
+            .expect("drawn")
+    };
+    assert_eq!(
+        fg_of("+let b = 3;"),
+        crate::protocol::color_to_u32(palette.green)
+    );
+    assert_eq!(
+        fg_of("-let b = 2;"),
+        crate::protocol::color_to_u32(palette.red)
+    );
+
+    // Unfocused, the panel shows how to look, and the panes show.
+    press(&mut state, b"\x1b");
+    let screen = screen_at(&mut state, WIDE);
+    assert!(screen.contains("ctrl+shift+g to look"), "{screen}");
+    assert!(screen.contains("LIVE"), "{screen}");
+
+    // A binary file says so.
+    press(&mut state, CTRL_SHIFT_G);
+    let generation = changes_of(&state).generation;
+    state.receive_changes_scan(generation, sets());
+    press(&mut state, b"j");
+    state.receive_changes_diff(
+        generation,
+        "errand:ansel-fix",
+        "assets/logo.png",
+        false,
+        FileDiff {
+            binary: true,
+            ..FileDiff::default()
+        },
+    );
+    assert!(screen_at(&mut state, WIDE).contains("binary, not shown"));
+}
+
+#[test]
+fn the_panel_takes_the_right_edge_and_narrows_or_leaves_where_the_panes_need_room() {
+    use crate::client::shell::config::changes_panel_width;
+    // Configured 40: kept beside 174 columns of panes, narrowed to leave them 40, gone below 24.
+    assert_eq!(changes_panel_width(40, 174), 40);
+    assert_eq!(changes_panel_width(40, 74), 34);
+    assert_eq!(changes_panel_width(40, 64), 24);
+    assert_eq!(changes_panel_width(40, 63), 0);
+    assert_eq!(changes_panel_width(10, 200), 24, "never narrower than 24");
+
+    let mut state = super::reeve_tree::reeve_state(super::reeve_tree::listing());
+    let hidden = state.layout(200, 50);
+    assert!(hidden.changes.is_empty());
+    assert_eq!(hidden.pane_surface.right(), 200);
+    state.changes.visible = true;
+    // 200 wide: the left sidebar 26, the panes, the panel 40, full height above the key help.
+    let shown = state.layout(200, 50);
+    assert_eq!(shown.changes, Rect::new(160, 0, 40, 49));
+    assert_eq!(shown.pane_surface.x, hidden.pane_surface.x);
+    assert_eq!(shown.pane_surface.right(), 160);
+    assert_eq!(shown.tab_bar.right(), 160);
+    assert_eq!(
+        state.surface_size(200, 50).cols,
+        hidden.pane_surface.width - 40
+    );
+    // 100 wide: narrowed to 34, the panes keep 40.
+    let narrow = state.layout(100, 40);
+    assert_eq!(narrow.changes.width, 34);
+    assert_eq!(narrow.pane_surface.width, 40);
+    // 89 wide: no room, so no panel.
+    assert!(state.layout(89, 40).changes.is_empty());
+    assert_eq!(state.layout(89, 40).pane_surface.right(), 89);
+
+    // Where it does not fit, the key shows and hides it but never gives it the keys unseen.
+    let mut state = super::reeve_tree::reeve_state(super::reeve_tree::listing());
+    frame_at(&mut state, (80, 30));
+    press(&mut state, CTRL_SHIFT_G);
+    assert!(changes_of(&state).visible);
+    assert_eq!(changes_of(&state).focus, ChangesFocus::Off);
+    assert_eq!(
+        pane_inputs(&press(&mut state, b"x")),
+        vec!["p_a0".to_owned()]
+    );
+    press(&mut state, CTRL_SHIFT_G);
+    assert!(!changes_of(&state).visible);
+
+    // A resize that leaves it no room gives the panes the keys back.
+    let mut state = opened();
+    frame_at(&mut state, (80, 30));
+    assert_eq!(changes_of(&state).focus, ChangesFocus::Off);
+    assert!(state.hits.changes_panel.is_empty());
+}
+
+#[test]
+fn the_mouse_picks_a_file_and_a_click_on_the_panes_gives_them_the_keys() {
+    let mut state = opened();
+    press(&mut state, b"\x1b");
+    frame_at(&mut state, WIDE);
+    let mouse = |kind, (column, row): (u16, u16)| {
+        RawInputEvent::Mouse(crossterm::event::MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::empty(),
+        })
+    };
+    // A click on the second file selects it and gives the panel the keys.
+    let (rect, at) = state.hits.changes_file_rows[1];
+    assert_eq!(at, (0, 1));
+    let click = state.handle_raw_events(vec![mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        (rect.x + 5, rect.y),
+    )]);
+    assert!(click.repaint);
+    assert_eq!(changes_of(&state).focus, ChangesFocus::List);
+    assert_eq!(changes_of(&state).selected_file, 1);
+    assert!(
+        !scans(&click.actions).is_empty()
+            || click.actions.iter().any(|action| matches!(
+                action,
+                ClientShellAction::Endpoint { request, .. }
+                    if matches!(request.method, crate::api::schema::Method::PaneList(_))
+            )),
+        "a click that focuses reads git again"
+    );
+    frame_at(&mut state, WIDE);
+    // A click on the preview gives it the keys.
+    let preview = state.hits.changes_preview;
+    state.handle_raw_events(vec![mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        (preview.x + 3, preview.y + 3),
+    )]);
+    assert_eq!(changes_of(&state).focus, ChangesFocus::Preview);
+    // A click on the left sidebar gives the panes the keys and goes on to the sidebar.
+    state.handle_raw_events(vec![mouse(MouseEventKind::Down(MouseButton::Left), (2, 3))]);
+    assert_eq!(changes_of(&state).focus, ChangesFocus::Off);
+}
+
+#[test]
+fn the_panel_s_visibility_is_kept_for_the_next_start_and_scans_then() {
+    let path = std::env::temp_dir().join(format!(
+        "hall-client-shell-changes-prefs-{}.json",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&path);
+    let config =
+        ClientShellConfig::from_config(&Config::default()).with_preferences_path(path.clone());
+    let mut state = ClientShellState::new(config);
+    assert!(!state.changes.visible);
+    state.set_snapshot(Box::new(super::reeve_tree::hall_dev_snapshot()));
+    state.set_pane_surface(surface());
+    frame_at(&mut state, WIDE);
+    press(&mut state, CTRL_SHIFT_G);
+    assert!(state.changes.visible);
+
+    let config =
+        ClientShellConfig::from_config(&Config::default()).with_preferences_path(path.clone());
+    let mut reloaded = ClientShellState::new(config);
+    assert!(reloaded.changes.visible);
+    assert_eq!(reloaded.changes.focus, ChangesFocus::Off);
+    assert!(reloaded.layout(200, 50).changes.width > 0);
+    assert_eq!(reloaded.surface_size(200, 50).cols, 200 - 26 - 40);
+    // Its first scan waits for a snapshot, then runs once.
+    assert!(reloaded.take_due_changes_scan().is_none());
+    reloaded.set_snapshot(Box::new(super::reeve_tree::hall_dev_snapshot()));
+    let scan = reloaded.take_due_changes_scan().expect("the first scan");
+    assert!(reloaded.changes.loading);
+    assert_eq!(reloaded.changes.generation, scan.generation);
+    assert!(reloaded.take_due_changes_scan().is_none());
+
+    // Hidden, it stays hidden.
+    reloaded.set_pane_surface(surface());
+    frame_at(&mut reloaded, WIDE);
+    press(&mut reloaded, CTRL_SHIFT_G);
+    press(&mut reloaded, CTRL_SHIFT_G);
+    assert!(!reloaded.changes.visible);
+    let config =
+        ClientShellConfig::from_config(&Config::default()).with_preferences_path(path.clone());
+    assert!(!ClientShellState::new(config).changes.visible);
+    std::fs::remove_file(path).expect("remove client chrome preferences");
+}
+
+#[test]
+fn the_global_menu_and_the_help_list_the_panel() {
+    let state = opened();
+    let snapshot = state.snapshot.as_deref().expect("snapshot");
+    assert!(super::super::global_menu::global_menu_items(snapshot)
+        .iter()
+        .any(|(label, action)| *label == "changes"
+            && *action
+                == super::super::global_menu::ClientGlobalMenuAction::Binding(
+                    crate::input::KeybindAction::Changes
+                )));
+    let help = crate::input::keybind_help_groups(
+        &state.config.keybinds.keybinds,
+        state.config.keybinds.prefix,
+    );
+    assert!(
+        help.iter()
+            .any(
+                |(_, entries)| entries.iter().any(|entry| entry.0.contains("ctrl+shift+g")
+                    && entry.0.contains("prefix+d")
+                    && entry.1.starts_with("changes"))
+            ),
+        "{help:?}"
+    );
 }
 
 fn file_of(path: &str, uncommitted: bool) -> ChangedFile {
@@ -582,7 +907,7 @@ fn an_errand_s_uncommitted_edits_show_under_a_heading_and_diff_in_its_copy() {
     errand.files[1].untracked = true;
     let (mut state, generation) = opened_with(vec![errand]);
 
-    let screen = rows(&state.compose(140, 30).expect("frame")).join("\n");
+    let screen = screen_at(&mut state, WIDE);
     let lines: Vec<&str> = screen.lines().collect();
     let row_of = |needle: &str| {
         lines
@@ -590,17 +915,16 @@ fn an_errand_s_uncommitted_edits_show_under_a_heading_and_diff_in_its_copy() {
             .position(|line| line.contains(needle))
             .unwrap_or_else(|| panic!("{needle:?} not in:\n{screen}"))
     };
-    let heading = row_of("│ uncommitted");
-    assert!(row_of(" M src/lib.rs") < heading, "{screen}");
-    assert_eq!(row_of(" M nested/"), heading + 1, "{screen}");
+    let heading = row_of("│    uncommitted");
+    assert!(row_of("   M src/lib.rs") < heading, "{screen}");
+    assert_eq!(row_of("   M nested/"), heading + 1, "{screen}");
     assert!(lines[heading + 1].contains("repo"), "{screen}");
 
     // The committed file diffs base...branch; the same path below the heading diffs the copy,
     // and each keeps a diff of its own.
-    state.handle_input_bytes(b"\t");
-    let to_nested = state.handle_input_bytes(b"j");
+    let to_nested = press(&mut state, b"j");
     assert_eq!(diff_paths(&to_nested), vec!["nested/".to_owned()]);
-    let to_copy = state.handle_input_bytes(b"j");
+    let to_copy = press(&mut state, b"j");
     let request = to_copy
         .actions
         .iter()
@@ -626,12 +950,12 @@ fn an_errand_s_uncommitted_edits_show_under_a_heading_and_diff_in_its_copy() {
         FileDiff::default()
     ));
     assert_eq!(changes_of(&state).diffs.len(), 2);
-    let screen = rows(&state.compose(140, 30).expect("frame")).join("\n");
+    let screen = screen_at(&mut state, WIDE);
     assert!(screen.contains("src/lib.rs · uncommitted"), "{screen}");
     assert!(screen.contains("+let b = 3;"), "{screen}");
 
     // An untracked repository reads as a plain note, not an error.
-    state.handle_input_bytes(b"k");
+    press(&mut state, b"k");
     state.receive_changes_diff(
         generation,
         "errand:ansel-fix",
@@ -642,8 +966,7 @@ fn an_errand_s_uncommitted_edits_show_under_a_heading_and_diff_in_its_copy() {
             ..FileDiff::default()
         },
     );
-    let frame = state.compose(140, 30).expect("frame");
-    let screen = rows(&frame).join("\n");
+    let screen = screen_at(&mut state, WIDE);
     assert!(
         screen.contains(" untracked repository, not shown"),
         "{screen}"
@@ -651,7 +974,7 @@ fn an_errand_s_uncommitted_edits_show_under_a_heading_and_diff_in_its_copy() {
     assert!(!screen.contains("cannot read"), "{screen}");
 }
 
-/// A diff whose added lines are each far wider than the diff column.
+/// A diff whose added lines are each far wider than the preview.
 fn long_diff(lines: usize, truncated: bool) -> FileDiff {
     let mut diff = FileDiff {
         lines: vec![DiffLine {
@@ -677,6 +1000,24 @@ fn long_diff(lines: usize, truncated: bool) -> FileDiff {
     diff
 }
 
+/// The preview's rows below its title, at `width` by `height`.
+fn diff_rows(state: &mut ClientShellState, width: u16, height: u16) -> Vec<String> {
+    let frame = state.compose(width, height).expect("frame");
+    let diff = state.hits.changes_preview;
+    assert!(!diff.is_empty(), "the preview is drawn at {width}x{height}");
+    (diff.y + 1..diff.bottom())
+        .map(|y| {
+            (diff.x..diff.right())
+                .map(|x| {
+                    frame.cells[y as usize * frame.width as usize + x as usize]
+                        .symbol
+                        .as_str()
+                })
+                .collect()
+        })
+        .collect()
+}
+
 #[test]
 fn a_long_diff_line_wraps_onto_rows_with_a_blank_gutter_and_scrolls_by_rows() {
     let (mut state, generation) = opened_with(sets());
@@ -687,8 +1028,7 @@ fn a_long_diff_line_wraps_onto_rows_with_a_blank_gutter_and_scrolls_by_rows() {
         false,
         long_diff(1, false),
     );
-    let frame = state.compose(140, 30).expect("frame");
-    let screen = rows(&frame);
+    let screen = diff_rows(&mut state, WIDE.0, WIDE.1);
     let first = screen
         .iter()
         .position(|row| row.contains("+line1 starts"))
@@ -698,20 +1038,13 @@ fn a_long_diff_line_wraps_onto_rows_with_a_blank_gutter_and_scrolls_by_rows() {
         .position(|row| row.contains("ends-1-END"))
         .unwrap_or_else(|| panic!("the line's end is drawn:\n{}", screen.join("\n")));
     assert!(end > first, "{}", screen.join("\n"));
-    // Each row's diff column: a gutter of two numbers and a marker, seven columns, then the
-    // text. The rows' texts joined give the whole line back, nothing cut.
-    let column = |row: &String| -> Vec<char> {
-        row.rsplit('│')
-            .nth(1)
-            .expect("the diff column")
-            .chars()
-            .collect()
-    };
-    let first_row = column(&screen[first]);
+    // Each row: a gutter of two numbers and a marker, seven columns, then the text. The rows'
+    // texts joined give the whole line back, nothing cut.
+    let first_row: Vec<char> = screen[first].chars().collect();
     assert_eq!(first_row[..7].iter().collect::<String>(), "    1 +");
     let mut parts = vec![first_row[7..].iter().collect::<String>()];
     for row in &screen[first + 1..=end] {
-        let row = column(row);
+        let row: Vec<char> = row.chars().collect();
         assert_eq!(
             row[..7].iter().collect::<String>(),
             "       ",
@@ -724,23 +1057,10 @@ fn a_long_diff_line_wraps_onto_rows_with_a_blank_gutter_and_scrolls_by_rows() {
         );
         parts.push(text);
     }
-    // Rows break at spaces, words whole: joined by the spaces dropped, they give the line back.
     let parts: Vec<_> = parts.iter().map(|part| part.trim_end()).collect();
     assert_eq!(parts.join(" "), long_diff(1, false).lines[1].text);
-    let palette = &state.config.palette;
-    let width = frame.width as usize;
-    let end_row = &frame.cells[end * width..(end + 1) * width];
-    let e = end_row
-        .windows(3)
-        .position(|cells| cells.iter().map(|c| c.symbol.as_str()).collect::<String>() == "END")
-        .expect("END drawn");
-    assert_eq!(
-        end_row[e].fg,
-        crate::protocol::color_to_u32(palette.green),
-        "a continuation keeps the line's colour"
-    );
 
-    // G in the diff goes to its last row, counted in rows, not lines, and the cap's note
+    // G in the preview goes to its last row, counted in rows, not lines, and the cap's note
     // still shows below it.
     let (mut state, generation) = opened_with(sets());
     state.receive_changes_diff(
@@ -750,12 +1070,11 @@ fn a_long_diff_line_wraps_onto_rows_with_a_blank_gutter_and_scrolls_by_rows() {
         false,
         long_diff(30, true),
     );
-    state.handle_input_bytes(b"\t");
-    state.handle_input_bytes(b"\t");
-    assert_eq!(changes_of(&state).focus, ChangesFocus::Diff);
-    state.compose(140, 30).expect("frame");
-    state.handle_input_bytes(b"G");
-    let screen = rows(&state.compose(140, 30).expect("frame")).join("\n");
+    press(&mut state, b"\r");
+    assert_eq!(changes_of(&state).focus, ChangesFocus::Preview);
+    frame_at(&mut state, WIDE);
+    press(&mut state, b"G");
+    let screen = screen_at(&mut state, WIDE);
     assert!(screen.contains("ends-30-END"), "{screen}");
     assert!(screen.contains("diff cut at 31 lines"), "{screen}");
     assert!(!screen.contains("line1 starts"), "{screen}");
@@ -764,13 +1083,25 @@ fn a_long_diff_line_wraps_onto_rows_with_a_blank_gutter_and_scrolls_by_rows() {
         scroll > 31,
         "scrolled {scroll} rows: more than the diff's 31 lines, since each wraps"
     );
+    // ctrl+u and ctrl+d scroll half a page, from the list too.
+    press(&mut state, b"\x1b");
+    assert_eq!(changes_of(&state).focus, ChangesFocus::List);
+    let page = state.hits.changes_diff_height;
+    press(&mut state, b"\x15");
+    assert_eq!(changes_of(&state).diff_scroll, scroll - (page - 1) / 2 - 1);
+    press(&mut state, b"\x04");
+    frame_at(&mut state, WIDE);
+    assert_eq!(changes_of(&state).diff_scroll, scroll);
+    // Moving to another file starts its preview at the top.
+    press(&mut state, b"j");
+    assert_eq!(changes_of(&state).diff_scroll, 0);
 }
 
-/// A frame of the Changes view at the bottom of a diff at the cap: 20000 lines of 200
-/// characters in a diff column 60 wide. Run it in release:
-/// `cargo test --release --lib changes_frame_at_the_bottom_of_a_capped_diff -- --ignored --nocapture`.
+/// A frame at the bottom of a diff at the cap: 20000 lines of 200 characters in a preview 60
+/// wide. Run it in release:
+/// `cargo test --release --bin hall changes_frame_at_the_bottom_of_a_capped_diff -- --ignored --nocapture`.
 #[test]
-#[ignore = "manual Changes view frame profile"]
+#[ignore = "manual Changes panel frame profile"]
 fn changes_frame_at_the_bottom_of_a_capped_diff() {
     let mut diff = FileDiff {
         lines: vec![DiffLine {
@@ -796,29 +1127,28 @@ fn changes_frame_at_the_bottom_of_a_capped_diff() {
     }
     let (mut state, generation) = opened_with(sets());
     state.receive_changes_diff(generation, "errand:ansel-fix", "src/lib.rs", false, diff);
-    state.handle_input_bytes(b"\t");
-    state.handle_input_bytes(b"\t");
-    // 135 columns: the three columns, the diff's 60 wide.
-    state.compose(135, 40).expect("frame");
-    assert_eq!(state.hits.changes_diff.width, 60);
-    state.handle_input_bytes(b"G");
-    state.compose(135, 40).expect("frame");
+    press(&mut state, b"\r");
+    // 126 columns: the left sidebar 26, the preview 60, the panel 40.
+    state.compose(126, 40).expect("frame");
+    assert_eq!(state.hits.changes_preview.width, 60);
+    press(&mut state, b"G");
+    state.compose(126, 40).expect("frame");
     let frames = 50;
     let start = std::time::Instant::now();
     for _ in 0..frames {
-        state.compose(135, 40).expect("frame");
+        state.compose(126, 40).expect("frame");
     }
     let per_frame = start.elapsed() / frames;
-    let screen = rows(&state.compose(135, 40).expect("frame")).join("\n");
+    let screen = rows(&state.compose(126, 40).expect("frame")).join("\n");
     assert!(screen.contains("19999 +"), "at the bottom:\n{screen}");
     println!("changes frame at the bottom of a capped diff: {per_frame:?}");
 }
 
-/// Frames of the Changes view at the top and the bottom of one minified line of 3.9 MB in a
-/// diff column 60 wide. Run it in release:
+/// Frames at the top and the bottom of one minified line of 3.9 MB in a preview 60 wide. Run
+/// it in release:
 /// `cargo test --release --bin hall changes_frame_inside_one_very_long_line -- --ignored --nocapture`.
 #[test]
-#[ignore = "manual Changes view frame profile"]
+#[ignore = "manual Changes panel frame profile"]
 fn changes_frame_inside_one_very_long_line() {
     let diff = FileDiff {
         lines: vec![
@@ -839,31 +1169,30 @@ fn changes_frame_inside_one_very_long_line() {
     };
     let (mut state, generation) = opened_with(sets());
     state.receive_changes_diff(generation, "errand:ansel-fix", "src/lib.rs", false, diff);
-    state.handle_input_bytes(b"\t");
-    state.handle_input_bytes(b"\t");
+    press(&mut state, b"\r");
     let start = std::time::Instant::now();
-    state.compose(135, 40).expect("frame");
+    state.compose(126, 40).expect("frame");
     println!("layout and first frame: {:?}", start.elapsed());
-    assert_eq!(state.hits.changes_diff.width, 60);
+    assert_eq!(state.hits.changes_preview.width, 60);
     let frames = 50;
     let time = |state: &mut ClientShellState| {
         let start = std::time::Instant::now();
         for _ in 0..frames {
-            state.compose(135, 40).expect("frame");
+            state.compose(126, 40).expect("frame");
         }
         start.elapsed() / frames
     };
     let top = time(&mut state);
-    state.handle_input_bytes(b"G");
-    state.compose(135, 40).expect("frame");
+    press(&mut state, b"G");
+    state.compose(126, 40).expect("frame");
     let bottom = time(&mut state);
-    let screen = rows(&state.compose(135, 40).expect("frame")).join("\n");
+    let screen = rows(&state.compose(126, 40).expect("frame")).join("\n");
     assert!(!screen.contains("+var a"), "at the bottom:\n{screen}");
     assert!(screen.contains("b*2};"), "at the bottom:\n{screen}");
     println!("changes frame inside one very long line: top {top:?}, bottom {bottom:?}");
 }
 
-/// A diff of one added line per text, in the first set's first file, opened with the diff
+/// A diff of one added line per text, in the first set's first file, opened with the preview
 /// focused.
 fn diff_focused(texts: Vec<String>) -> ClientShellState {
     let mut diff = FileDiff {
@@ -885,26 +1214,12 @@ fn diff_focused(texts: Vec<String>) -> ClientShellState {
     }
     let (mut state, generation) = opened_with(sets());
     state.receive_changes_diff(generation, "errand:ansel-fix", "src/lib.rs", false, diff);
-    state.handle_input_bytes(b"\t");
-    state.handle_input_bytes(b"\t");
-    assert_eq!(changes_of(&state).focus, ChangesFocus::Diff);
+    press(&mut state, b"\r");
+    assert_eq!(changes_of(&state).focus, ChangesFocus::Preview);
     state
 }
 
-/// The words of the diff column's rows, at `width` by `height`.
-fn diff_rows(state: &mut ClientShellState, width: u16, height: u16) -> Vec<String> {
-    let frame = state.compose(width, height).expect("frame");
-    let diff = state.hits.changes_diff;
-    (diff.y + 1..diff.bottom())
-        .map(|y| {
-            (diff.x..diff.right())
-                .map(|x| frame.cells[y as usize * frame.width as usize + x as usize].symbol.as_str())
-                .collect()
-        })
-        .collect()
-}
-
-/// The first word of a `many.txt` line on the diff's top row.
+/// The first word of a `many.txt` line on the preview's top row.
 fn top_word(rows: &[String]) -> String {
     rows[0]
         .split_whitespace()
@@ -915,25 +1230,32 @@ fn top_word(rows: &[String]) -> String {
 }
 
 #[test]
-fn a_resize_keeps_the_line_at_the_top_of_the_diff_there() {
-    // The review's repro: 200 lines of about 150 characters, five pages down at 130 columns.
+fn a_resize_keeps_the_line_at_the_top_of_the_preview_there() {
+    // The review's repro: 200 lines of about 150 characters, five pages down.
     let lines = (1..=200)
-        .map(|n| (0..21).map(|k| format!("m{n}w{k}")).collect::<Vec<_>>().join(" "))
+        .map(|n| {
+            (0..21)
+                .map(|k| format!("m{n}w{k}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
         .collect();
     let mut state = diff_focused(lines);
-    diff_rows(&mut state, 130, 40);
+    diff_rows(&mut state, 160, 40);
     for _ in 0..5 {
-        state.handle_input_bytes(b" ");
-        diff_rows(&mut state, 130, 40);
+        press(&mut state, b" ");
+        diff_rows(&mut state, 160, 40);
     }
-    let rows = diff_rows(&mut state, 130, 40);
+    let rows = diff_rows(&mut state, 160, 40);
     let mut word = top_word(&rows);
     assert!(changes_of(&state).diff_scroll > 100, "{rows:?}");
     // The word at the top before each resize is on the top row after it.
-    for (width, height) in [(220, 40), (130, 40), (90, 30), (50, 30), (130, 40)] {
+    for (width, height) in [(250, 40), (160, 40), (100, 30), (130, 40)] {
         let rows = diff_rows(&mut state, width, height);
         assert!(
-            rows[0].split_whitespace().any(|w| w.trim_start_matches('+') == word),
+            rows[0]
+                .split_whitespace()
+                .any(|w| w.trim_start_matches('+') == word),
             "{word} stays at the top at {width} columns: {:?}",
             rows[0]
         );
@@ -942,26 +1264,29 @@ fn a_resize_keeps_the_line_at_the_top_of_the_diff_there() {
 }
 
 #[test]
-fn a_one_column_view_keeps_the_diff_s_place_while_another_column_shows() {
+fn the_preview_keeps_its_place_between_the_list_and_the_preview() {
     let lines = (1..=200)
-        .map(|n| (0..21).map(|k| format!("m{n}w{k}")).collect::<Vec<_>>().join(" "))
+        .map(|n| {
+            (0..21)
+                .map(|k| format!("m{n}w{k}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
         .collect();
     let mut state = diff_focused(lines);
-    diff_rows(&mut state, 52, 30);
+    diff_rows(&mut state, 160, 40);
     for _ in 0..3 {
-        state.handle_input_bytes(b" ");
-        diff_rows(&mut state, 52, 30);
+        press(&mut state, b" ");
+        diff_rows(&mut state, 160, 40);
     }
     let scroll = changes_of(&state).diff_scroll;
-    let word = top_word(&diff_rows(&mut state, 52, 30));
+    let word = top_word(&diff_rows(&mut state, 160, 40));
     assert!(scroll > 0);
-    for _ in 0..3 {
-        state.handle_input_bytes(b"\t");
-        state.compose(52, 30).expect("frame");
-        assert_eq!(changes_of(&state).diff_scroll, scroll);
-    }
-    assert_eq!(changes_of(&state).focus, ChangesFocus::Diff);
-    assert_eq!(top_word(&diff_rows(&mut state, 52, 30)), word);
+    press(&mut state, b"\x1b");
+    diff_rows(&mut state, 160, 40);
+    press(&mut state, b"\r");
+    assert_eq!(changes_of(&state).diff_scroll, scroll);
+    assert_eq!(top_word(&diff_rows(&mut state, 160, 40)), word);
 }
 
 #[test]
@@ -975,7 +1300,8 @@ fn emoji_wrap_as_drawn_so_nothing_after_them_is_cut() {
         format!("thumbs {} LAST-THUMB-WORD", thumb.repeat(40)),
         format!("family {} LAST-FAMILY-WORD", family.repeat(40)),
     ]);
-    let rows = diff_rows(&mut state, 200, 50);
+    // A preview 64 wide: every line wraps.
+    let rows = diff_rows(&mut state, 130, 50);
     let screen = rows.join("\n");
     for word in ["LAST-HEART-WORD", "LAST-THUMB-WORD", "LAST-FAMILY-WORD"] {
         assert!(screen.contains(word), "{word}:\n{screen}");
@@ -984,11 +1310,13 @@ fn emoji_wrap_as_drawn_so_nothing_after_them_is_cut() {
     for (emoji, count) in [(heart, 60), (thumb, 40), (family, 40)] {
         assert_eq!(screen.matches(emoji).count(), count, "{emoji}:\n{screen}");
     }
-    // The thumbs fill their rows, two columns each, not half the column.
-    let diff = state.hits.changes_diff;
-    let text_width = diff.width as usize - 7;
+    // The thumbs fill their rows, two columns each, not half the width.
+    let text_width = state.hits.changes_preview.width as usize - 7;
     let full = rows.iter().find(|row| row.contains(thumb)).expect("thumbs");
-    assert!(full.matches(thumb).count() >= (text_width - "thumbs ".len()) / 2, "{full}");
+    assert!(
+        full.matches(thumb).count() >= (text_width - "thumbs ".len()) / 2,
+        "{full}"
+    );
 }
 
 #[test]
@@ -1011,13 +1339,16 @@ fn the_bottom_of_one_very_long_line_shows_its_last_words() {
     let words: Vec<String> = (0..20_000).map(|k| format!("t{k}")).collect();
     let mut state = diff_focused(vec![words.join(" ")]);
     diff_rows(&mut state, 135, 40);
-    state.handle_input_bytes(b"G");
+    press(&mut state, b"G");
     let rows = diff_rows(&mut state, 135, 40);
     let tokens: Vec<&str> = rows.iter().flat_map(|row| row.split_whitespace()).collect();
     // The rows in view, in order, are the line's last words, every one of them.
     let last = &words[words.len() - tokens.len() + 1..];
     assert_eq!(tokens.last().copied(), Some("t19999"), "{rows:?}");
-    assert_eq!(&tokens[1..], last.iter().map(String::as_str).collect::<Vec<_>>());
+    assert_eq!(
+        &tokens[1..],
+        last.iter().map(String::as_str).collect::<Vec<_>>()
+    );
 }
 
 #[test]
@@ -1030,8 +1361,8 @@ fn an_older_server_without_the_pane_list_scans_the_snapshot_s_folders() {
     state.set_snapshot(Box::new(snapshot));
     // The welcome's method list, as a server from before the Changes view sends it.
     state.set_endpoint_methods(Some(vec!["pane.focus".into(), "worktree.list".into()]));
-    state.handle_input_bytes(b"\x02");
-    let open = state.handle_input_bytes(b"d");
+    frame_at(&mut state, WIDE);
+    let open = press(&mut state, CTRL_SHIFT_G);
     assert!(
         !open.actions.iter().any(|action| matches!(
             action,

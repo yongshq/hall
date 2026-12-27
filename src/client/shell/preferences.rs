@@ -15,6 +15,9 @@ pub(super) struct ClientChromePreferences {
     pub(super) sidebar_section_split: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) sidebar_collapsed: Option<bool>,
+    /// hall: whether the Changes panel shows, once it has been shown or hidden.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) changes_visible: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) agent_panel_sort: Option<crate::config::AgentPanelSortConfig>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

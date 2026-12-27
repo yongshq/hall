@@ -75,6 +75,8 @@ pub(crate) struct ClientShellConfig {
     pub(super) sidebar_start_collapsed: bool,
     pub(super) sidebar_collapsed_mode: SidebarCollapsedModeConfig,
     pub(super) mobile_width_threshold: u16,
+    /// hall: the Changes panel's width, from `[ui] changes_width`.
+    pub(super) changes_width: u16,
     pub(super) tab_bar_position: TabBarPositionConfig,
     pub(super) hide_tab_bar_when_single_tab: bool,
     pub(super) spaces: SpacesSidebarConfig,
@@ -124,6 +126,8 @@ pub(super) struct ClientShellLayout {
     pub pane_surface: Rect,
     /// hall: the one line of key help at the bottom, with the reeve tree (decision 12).
     pub key_help: Rect,
+    /// hall: the Changes panel on the right edge, empty while it is hidden or does not fit.
+    pub changes: Rect,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -203,17 +207,12 @@ pub(super) struct ShellHitMap {
     pub(super) release_notes_scrollbar: Rect,
     pub(super) release_notes_scroll_metrics: Option<crate::pane::ScrollMetrics>,
     pub(super) release_notes_max_scroll: usize,
-    /// hall: the Changes view's columns, their rows, and how far its diff scrolls.
-    pub(super) changes_sets: Rect,
-    pub(super) changes_files: Rect,
-    pub(super) changes_diff: Rect,
-    pub(super) changes_set_rows: Vec<(Rect, usize)>,
-    pub(super) changes_file_rows: Vec<(Rect, usize)>,
-    pub(super) changes_list_height: usize,
+    /// hall: the Changes panel, its file rows, its preview, and how far the preview scrolls.
+    pub(super) changes_panel: Rect,
+    pub(super) changes_preview: Rect,
+    pub(super) changes_file_rows: Vec<(Rect, (usize, usize))>,
     pub(super) changes_diff_height: usize,
     pub(super) changes_diff_max_scroll: usize,
-    /// The row the diff was drawn from, none when its column was not drawn.
-    pub(super) changes_diff_scroll: Option<usize>,
 }
 
 #[derive(Clone)]
@@ -368,7 +367,6 @@ pub(super) enum ClientShellOverlayKind {
     ContextMenu,
     GlobalMenu,
     Settings,
-    Changes,
 }
 
 #[derive(Debug)]
@@ -675,8 +673,6 @@ pub(super) enum ClientShellOverlay {
     ContextMenu(ClientContextMenuOverlay),
     GlobalMenu(ClientGlobalMenuOverlay),
     Settings(ClientSettingsOverlay),
-    /// hall: the Changes view, a read-only pull request view of the work in this hall.
-    Changes(Box<super::changes::ClientChangesOverlay>),
 }
 
 impl ClientShellOverlay {
@@ -695,7 +691,6 @@ impl ClientShellOverlay {
             Self::ContextMenu(_) => ClientShellOverlayKind::ContextMenu,
             Self::GlobalMenu(_) => ClientShellOverlayKind::GlobalMenu,
             Self::Settings(_) => ClientShellOverlayKind::Settings,
-            Self::Changes(_) => ClientShellOverlayKind::Changes,
         }
     }
 }
@@ -756,7 +751,7 @@ pub(super) enum PendingEndpointKind {
         generation: u64,
         session_generation: u64,
     },
-    /// hall: the panes the Changes view's scan of that generation takes its folders from.
+    /// hall: the panes the Changes panel's scan of that generation takes its folders from.
     ChangesPanes {
         generation: u64,
     },
@@ -838,6 +833,8 @@ pub(super) struct ClientInputContext {
     pub(super) popup_terminal_id: Option<String>,
     pub(super) popup_pending: bool,
     pub(super) retained_selection: bool,
+    /// hall: where the Changes panel has the keys, if it has them.
+    pub(super) changes_focus: super::changes::ChangesFocus,
 }
 
 type ClientInputLeases = crate::input::InputLeaseTable<u8, ClientInputContext, ClientInputTarget>;
@@ -978,6 +975,8 @@ pub(crate) struct ClientShellState {
     /// hall: the alerts standing on the reeve tree (decisions 62 and 63).
     pub(super) reeve_alerts: super::reeve_alerts::ReeveAlerts,
     pub(super) overlay: Option<ClientShellOverlay>,
+    /// hall: the Changes panel on the right edge: shown or not, and what it holds.
+    pub(super) changes: super::changes::ClientChangesPanel,
     pub(super) previous_pane_id: Option<String>,
     pub(super) pane_mouse_gesture: Option<ClientPaneMouseGesture>,
     pub(super) url_click_consumes_until_up: bool,
@@ -1125,6 +1124,7 @@ impl ClientShellState {
             reeve_listing_error: None,
             reeve_alerts: Default::default(),
             overlay,
+            changes: super::changes::ClientChangesPanel::new(preferences.changes_visible),
             previous_pane_id: None,
             pane_mouse_gesture: None,
             url_click_consumes_until_up: false,
@@ -1236,6 +1236,7 @@ impl ClientShellState {
             self.sidebar_width,
             // hall: the key help row only with the tree; several machines keep herdr's sidebar.
             self.config.reeve_tree_session.is_some() && self.endpoints.len() <= 1,
+            self.changes.visible,
         )
     }
 

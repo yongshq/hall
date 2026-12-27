@@ -152,7 +152,7 @@ const DEFAULT_CONFIG: &str = r##"# hall configuration
 # workspace_picker = "prefix+w"
 # goto = "prefix+g"
 # quick_switch = ["prefix+a", "cmd+shift+a", "ctrl+shift+a"] # goto opened searching, last pane highlighted; press again to open the highlighted row; cmd/ctrl+shift+a need the kitty keyboard protocol (Ghostty, kitty, WezTerm, iTerm2 CSI u); kitty holds ctrl+shift+a for its own key sequences until you `map kitty_mod+a`, and iTerm2's Edit menu may take cmd+shift+a
-# changes = "prefix+d" # the Changes view: unlanded errand branches and uncommitted edits, diff per file
+# changes = ["ctrl+shift+g", "prefix+d"] # the Changes panel on the right: show and focus it, or hide it when focused; ctrl+shift+g needs the kitty keyboard protocol
 # new_workspace = "prefix+shift+n"
 # new_worktree = "prefix+shift+g"
 # open_worktree = ""    # optional, unset by default
@@ -251,6 +251,10 @@ const DEFAULT_CONFIG: &str = r##"# hall configuration
 # Terminal width at or below which Herdr uses the mobile single-column layout.
 # Increase this for foldables, tablets, or wide phone terminals.
 # mobile_width_threshold = 64
+
+# Width of the Changes panel on the right (columns, at least 24). It narrows to leave the
+# panes 40 columns and is left out when that leaves it fewer than 24.
+# changes_width = 40
 
 # Capture mouse input for Herdr's mouse UI.
 # Set false to let the terminal handle normal clicks, such as Cmd-clicking URLs.

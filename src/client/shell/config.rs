@@ -40,6 +40,7 @@ impl ClientShellState {
             sidebar_collapsed: self
                 .sidebar_collapsed_manual
                 .then_some(self.sidebar_collapsed),
+            changes_visible: self.changes.visible_manual.then_some(self.changes.visible),
             agent_panel_sort: self
                 .agent_panel_sort_manual
                 .then_some(self.config.agent_panel_sort),
@@ -100,6 +101,24 @@ impl ClientShellState {
     }
 }
 
+/// hall: the fewest columns the Changes panel leaves the panes beside it.
+pub(super) const CHANGES_MIN_PANES: u16 = 40;
+/// hall: the narrowest the Changes panel is drawn; narrower, it is left out.
+pub(super) const CHANGES_MIN_WIDTH: u16 = 24;
+
+/// hall: the Changes panel's width beside `main` columns of panes: as configured, narrowed to
+/// leave the panes `CHANGES_MIN_PANES` columns, none below `CHANGES_MIN_WIDTH`.
+pub(super) fn changes_panel_width(configured: u16, main: u16) -> u16 {
+    let width = configured
+        .max(CHANGES_MIN_WIDTH)
+        .min(main.saturating_sub(CHANGES_MIN_PANES));
+    if width < CHANGES_MIN_WIDTH {
+        0
+    } else {
+        width
+    }
+}
+
 impl ClientShellConfig {
     pub(crate) fn from_config(config: &Config) -> Self {
         let theme_runtime = crate::app::client_theme_runtime_from_config(config);
@@ -110,6 +129,7 @@ impl ClientShellConfig {
             sidebar_start_collapsed: config.ui.sidebar_start_collapsed,
             sidebar_collapsed_mode: config.ui.sidebar_collapsed_mode,
             mobile_width_threshold: config.ui.mobile_width_threshold,
+            changes_width: config.ui.changes_width,
             tab_bar_position: config.ui.tab_bar_position,
             hide_tab_bar_when_single_tab: config.ui.hide_tab_bar_when_single_tab,
             spaces: config.ui.sidebar.spaces.clone(),
@@ -328,6 +348,7 @@ impl ClientShellConfig {
                 self.sidebar_max_width = ui.sidebar_max_width;
                 self.sidebar_collapsed_mode = ui.sidebar_collapsed_mode;
                 self.mobile_width_threshold = ui.mobile_width_threshold;
+                self.changes_width = ui.changes_width;
                 self.tab_bar_position = ui.tab_bar_position;
                 self.hide_tab_bar_when_single_tab = ui.hide_tab_bar_when_single_tab;
                 self.spaces = ui.sidebar.spaces.clone();
@@ -375,6 +396,7 @@ impl ClientShellConfig {
         tab_count: usize,
         sidebar_width: u16,
         reeve_tree_shown: bool,
+        changes_shown: bool,
     ) -> ClientShellLayout {
         if cols <= self.mobile_width_threshold {
             let header_height = rows.min(2);
@@ -384,6 +406,7 @@ impl ClientShellConfig {
                 mobile_header: Rect::new(0, 0, cols, header_height),
                 pane_surface: Rect::new(0, header_height, cols, rows.saturating_sub(header_height)),
                 key_help: Rect::default(),
+                changes: Rect::default(),
             };
         }
 
@@ -405,7 +428,20 @@ impl ClientShellConfig {
         let key_help_height = u16::from(reeve_tree_shown && rows > 2);
         let full_rows = rows;
         let rows = rows - key_help_height;
-        let main = Rect::new(sidebar_width, 0, cols.saturating_sub(sidebar_width), rows);
+        // hall: the Changes panel takes the right edge, full height beside the panes. It narrows
+        // to leave the panes `CHANGES_MIN_PANES` columns and is left out below
+        // `CHANGES_MIN_WIDTH`.
+        let changes_width = if changes_shown {
+            changes_panel_width(self.changes_width, cols.saturating_sub(sidebar_width))
+        } else {
+            0
+        };
+        let main = Rect::new(
+            sidebar_width,
+            0,
+            cols.saturating_sub(sidebar_width + changes_width),
+            rows,
+        );
         let show_tab_bar = rows > 1 && !(self.hide_tab_bar_when_single_tab && tab_count == 1);
         let tab_height = u16::from(show_tab_bar);
         let (tab_bar, pane_surface) = match self.tab_bar_position {
@@ -435,6 +471,7 @@ impl ClientShellConfig {
             mobile_header: Rect::default(),
             pane_surface,
             key_help: Rect::new(0, rows, cols, full_rows - rows),
+            changes: Rect::new(main.right(), 0, changes_width, rows),
         }
     }
 
@@ -459,6 +496,7 @@ impl ClientShellConfig {
                 0,
                 sidebar_width,
                 self.reeve_tree_session.is_some(),
+                self.preferences.changes_visible.unwrap_or(false),
             )
             .pane_surface;
         ClientSurfaceSize {

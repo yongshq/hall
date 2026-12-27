@@ -374,6 +374,47 @@ impl ClientShellState {
             }
         }
         restore_mode_bar(&mut frame, mode_bar, mode_bar_cells.as_deref());
+        // hall: the Changes panel on the right edge, and while it has the keys its preview
+        // over the panes. Where it no longer fits, the panes have the keys again.
+        if layout.changes.is_empty() {
+            self.changes.focus = super::changes::ChangesFocus::Off;
+        } else {
+            let mut composed = frame.to_ratatui_buffer()?;
+            let focus_key = self
+                .config
+                .keybinds
+                .keybinds
+                .changes
+                .labels()
+                .into_iter()
+                .next();
+            let rendered = render::render_changes_panel(
+                &mut composed,
+                layout.changes,
+                self.changes.focused().then_some(layout.pane_surface),
+                &self.changes,
+                focus_key.as_deref(),
+                &self.config.palette,
+            );
+            let cursor = (!self.changes.focused())
+                .then(|| frame.cursor.clone())
+                .flatten();
+            frame.replace_from_ratatui_buffer_preserving_effects(&composed, cursor);
+            if self.changes.focused() {
+                frame.cursor = None;
+            }
+            self.hits.changes_panel = rendered.panel;
+            self.hits.changes_preview = rendered.preview;
+            self.hits.changes_file_rows = rendered.file_rows;
+            self.hits.changes_diff_height = rendered.diff_height;
+            self.hits.changes_diff_max_scroll = rendered.diff_max_scroll;
+            self.changes.list_scroll = rendered.list_scroll;
+            // The diff scrolls from where it was drawn: within it, and at the same text after a
+            // resize. A preview not drawn keeps its place.
+            if let Some(scroll) = rendered.diff_scroll {
+                self.changes.diff_scroll = scroll;
+            }
+        }
         self.hits.notification_toast = Rect::default();
         let has_config_diagnostic = self.config_diagnostic.is_some();
         let active_lifecycle = self
@@ -604,29 +645,12 @@ impl ClientShellState {
                 self.hits.release_notes_scrollbar = rendered.release_notes_scrollbar;
                 self.hits.release_notes_scroll_metrics = rendered.release_notes_scroll_metrics;
                 self.hits.release_notes_max_scroll = rendered.release_notes_max_scroll;
-                let changes = rendered.changes.unwrap_or_default();
-                self.hits.changes_sets = changes.sets;
-                self.hits.changes_files = changes.files;
-                self.hits.changes_diff = changes.diff;
-                self.hits.changes_set_rows = changes.set_rows;
-                self.hits.changes_file_rows = changes.file_rows;
-                self.hits.changes_list_height = changes.list_height;
-                self.hits.changes_diff_height = changes.diff_height;
-                self.hits.changes_diff_max_scroll = changes.diff_max_scroll;
-                self.hits.changes_diff_scroll = changes.diff_scroll;
                 rendered.cursor
             };
             frame.replace_from_ratatui_buffer_preserving_effects(&composed, cursor);
         }
         if let Some(ClientShellOverlay::Help(help)) = self.overlay.as_mut() {
             help.scroll = help.scroll.min(self.hits.help_max_scroll);
-        }
-        // The diff scrolls from where it was drawn: within it, and at the same text after a
-        // resize. A diff column not drawn keeps its place.
-        if let (Some(ClientShellOverlay::Changes(changes)), Some(scroll)) =
-            (self.overlay.as_mut(), self.hits.changes_diff_scroll)
-        {
-            changes.diff_scroll = scroll;
         }
         if let Some(ClientShellOverlay::ProductAnnouncement(announcement)) = self.overlay.as_mut() {
             announcement.scroll = announcement

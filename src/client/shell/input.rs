@@ -190,7 +190,10 @@ impl ClientShellState {
                     } else if !self.popup_pending {
                         if self.insert_overlay_text(&text) {
                             outcome.repaint = true;
-                        } else if self.overlay.is_none() && self.mode == ClientShellMode::Terminal {
+                        } else if self.overlay.is_none()
+                            && self.mode == ClientShellMode::Terminal
+                            && !self.changes_focused()
+                        {
                             self.push_focused_pane_event(
                                 ClientPaneInputEvent::TextCommit(text),
                                 &mut outcome,
@@ -223,7 +226,10 @@ impl ClientShellState {
                     } else if !self.popup_pending {
                         if self.insert_overlay_text(&text) {
                             outcome.repaint = true;
-                        } else if self.overlay.is_none() && self.mode == ClientShellMode::Terminal {
+                        } else if self.overlay.is_none()
+                            && self.mode == ClientShellMode::Terminal
+                            && !self.changes_focused()
+                        {
                             self.push_focused_pane_event(
                                 ClientPaneInputEvent::Paste(text),
                                 &mut outcome,
@@ -287,6 +293,10 @@ impl ClientShellState {
             self.reconcile_input_source();
         }
         outcome.repaint |= self.resume_mobile_switcher_if_ready();
+        // hall: a Changes panel shown at start and not scanned yet scans at the first input.
+        if self.changes.scan_due && self.changes.visible {
+            self.start_changes_scan(&mut outcome);
+        }
         outcome
     }
 
@@ -513,6 +523,16 @@ impl ClientShellState {
             self.route_overlay_key(key, outcome);
             return None;
         }
+        // hall: the Changes panel, while it has the keys, takes them all but the prefix.
+        if self.changes_focused() && self.mode != ClientShellMode::Prefix {
+            if crate::config::terminal_key_matches_combo(key, self.config.keybinds.prefix) {
+                self.mode = ClientShellMode::Prefix;
+                outcome.repaint = true;
+            } else {
+                self.route_changes_key(key, outcome);
+            }
+            return None;
+        }
         if matches!(key.code, KeyCode::Modifier(_)) {
             return None;
         }
@@ -568,6 +588,10 @@ impl ClientShellState {
                 if crate::config::terminal_key_matches_combo(key, self.config.keybinds.prefix) {
                     self.mode = return_mode;
                     outcome.repaint = true;
+                    // hall: the prefix twice reaches a pane only when the pane has the keys.
+                    if self.changes_focused() {
+                        return None;
+                    }
                     return self.focused_pane_id().map(ClientInputTarget::Pane);
                 }
                 if key.code == KeyCode::Esc {
@@ -580,6 +604,13 @@ impl ClientShellState {
                 {
                     self.mode = return_mode;
                     outcome.repaint = true;
+                    // hall: any command but the changes key gives the panes the keys back first.
+                    if !matches!(
+                        binding,
+                        crate::input::KeybindMatch::Action(crate::input::KeybindAction::Changes)
+                    ) {
+                        self.unfocus_changes(false, outcome);
+                    }
                     self.record_binding(binding, outcome);
                     return None;
                 }
@@ -700,6 +731,21 @@ impl ClientShellState {
         {
             self.record_navigate_binding(
                 KeybindMatch::Action(KeybindAction::QuickSwitch),
+                false,
+                outcome,
+            );
+            return;
+        }
+        // hall: and a direct changes key (ctrl+shift+g) gives the Changes panel the keys.
+        if self
+            .config
+            .keybinds
+            .keybinds
+            .changes
+            .matches_direct_key(key)
+        {
+            self.record_navigate_binding(
+                KeybindMatch::Action(KeybindAction::Changes),
                 false,
                 outcome,
             );
@@ -998,6 +1044,7 @@ impl ClientShellState {
                 ClientInputTarget::Pane(_) => None,
             }),
             popup_pending: self.popup_pending,
+            changes_focus: self.changes.focus,
             retained_selection: self
                 .selection
                 .as_ref()
@@ -1036,7 +1083,11 @@ impl ClientShellState {
                 terminal_id,
             ));
         }
-        if self.popup_pending || self.overlay.is_some() || self.mode != ClientShellMode::Terminal {
+        if self.popup_pending
+            || self.overlay.is_some()
+            || self.mode != ClientShellMode::Terminal
+            || self.changes_focused()
+        {
             return None;
         }
         self.focused_pane_id()
