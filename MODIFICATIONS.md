@@ -330,3 +330,12 @@ The Changes view becomes a panel on the right edge, full height beside the panes
 | `src/client/shell/composition.rs` | The query line's cursor while it has the keys; the preview's scroll to a match, once done, is cleared. |
 | `src/input/keybind_help.rs` | The help lists the panel's `/` and its preview's `n`/`N`. |
 | `docs/next/website/src/content/docs/keyboard.mdx` | The panel's search: what it matches, its keys, the hit counts, `n`/`N`, and that it reads git once and then searches in memory. |
+
+## Changes preview bleed-through (2026-12-27)
+
+A pane that changed while the Changes preview had the keys wrote its cells and its cursor over the preview.
+
+| File | Change |
+|---|---|
+| `src/client/shell/surface_patch.rs` | A pane patch takes the full compose while the Changes panel has the keys, as under an overlay, so the preview stays drawn over the panes. |
+| `src/client/shell/tests/popup_focus_projection.rs` | Tests that a pane patch under the focused preview recomposes and leaves no pane text or cursor over it. |

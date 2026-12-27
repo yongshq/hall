@@ -1129,6 +1129,69 @@ fn retained_surface_patch_recomposes_client_owned_mode_and_diagnostic_rows() {
     }
 }
 
+// hall: the Changes preview is drawn over the panes only by a full compose, so while it has
+// the keys a pane patch recomposes rather than writing pane cells (and its cursor) over it.
+#[test]
+fn retained_surface_patch_recomposes_while_the_changes_preview_covers_the_panes() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot()));
+    let pane_surface = surface();
+    let mut updated_pane = pane_surface.panes[0].clone();
+    updated_pane.content_revision = 2;
+    state.set_pane_surface(pane_surface);
+    state.changes.visible = true;
+    state.changes.focus = super::super::changes::ChangesFocus::List;
+    state.compose(100, 30).expect("initial composed frame");
+    let layout = state.layout(100, 30);
+    assert!(!layout.changes.is_empty(), "the panel fits at 100 columns");
+    assert!(state.changes.focused(), "the preview is drawn");
+    let patch = crate::protocol::PaneSurfacePatch {
+        boot_id: "boot-1".into(),
+        projection_revision: 1,
+        base_surface_revision: 1,
+        surface_revision: 2,
+        rows: vec![crate::protocol::PaneSurfacePatchRow {
+            x: 0,
+            y: 0,
+            cells: vec![
+                crate::protocol::CellData {
+                    symbol: "N".into(),
+                    fg: 0,
+                    bg: 0,
+                    modifier: 0,
+                    skip: false,
+                    hyperlink: None,
+                };
+                4
+            ],
+        }],
+        panes: vec![updated_pane],
+        cursor: Some(crate::protocol::CursorState {
+            x: 1,
+            y: 0,
+            visible: true,
+            shape: 0,
+        }),
+    };
+
+    assert!(matches!(
+        state.apply_pane_surface_patch(patch),
+        ClientPaneSurfacePatchOutcome::Applied(None)
+    ));
+    assert_eq!(state.pane_surface.as_ref().unwrap().surface_revision, 2);
+    let recomposed = state.compose(100, 30).expect("recomposed frame");
+    let pane_index = usize::from(layout.pane_surface.y) * usize::from(recomposed.width)
+        + usize::from(layout.pane_surface.x);
+    assert_ne!(
+        recomposed.cells[pane_index].symbol, "N",
+        "pane text shows through the preview"
+    );
+    assert_eq!(
+        recomposed.cursor, None,
+        "the pane cursor shows over the preview"
+    );
+}
+
 #[test]
 fn retained_surface_patch_updates_scrollbar_cells_and_pane_hit_metadata() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));

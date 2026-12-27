@@ -78,6 +78,10 @@ fn fast_path_blocker(
         Some("client_surface_patch.fallback.copy_mode")
     } else if state.selection_highlight_clear_deadline.is_some() {
         Some("client_surface_patch.fallback.selection_deadline")
+    } else if state.changes.focused() {
+        // hall: the Changes preview covers the panes while it has the keys; only a full
+        // compose draws it, so pane cells patched straight to the terminal would show through.
+        Some("client_surface_patch.fallback.changes_preview")
     } else if patch.panes.iter().any(|pane| {
         !state
             .hits
