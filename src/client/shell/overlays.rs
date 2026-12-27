@@ -1,6 +1,7 @@
 use super::*;
 
 mod changes_render;
+pub(in crate::client::shell) use changes_render::DiffLayout;
 mod settings_overlay;
 mod worktree_overlays;
 

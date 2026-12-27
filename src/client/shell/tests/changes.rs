@@ -709,7 +709,7 @@ fn a_long_diff_line_wraps_onto_rows_with_a_blank_gutter_and_scrolls_by_rows() {
     };
     let first_row = column(&screen[first]);
     assert_eq!(first_row[..7].iter().collect::<String>(), "    1 +");
-    let mut joined: String = first_row[7..].iter().collect();
+    let mut parts = vec![first_row[7..].iter().collect::<String>()];
     for row in &screen[first + 1..=end] {
         let row = column(row);
         assert_eq!(
@@ -717,9 +717,16 @@ fn a_long_diff_line_wraps_onto_rows_with_a_blank_gutter_and_scrolls_by_rows() {
             "       ",
             "a continuation's gutter is blank"
         );
-        joined.extend(&row[7..]);
+        let text: String = row[7..].iter().collect();
+        assert!(
+            !text.starts_with(' '),
+            "a continuation never starts with the space it broke at: {text:?}"
+        );
+        parts.push(text);
     }
-    assert_eq!(joined.trim_end(), long_diff(1, false).lines[1].text);
+    // Rows break at spaces, words whole: joined by the spaces dropped, they give the line back.
+    let parts: Vec<_> = parts.iter().map(|part| part.trim_end()).collect();
+    assert_eq!(parts.join(" "), long_diff(1, false).lines[1].text);
     let palette = &state.config.palette;
     let width = frame.width as usize;
     let end_row = &frame.cells[end * width..(end + 1) * width];
@@ -757,6 +764,54 @@ fn a_long_diff_line_wraps_onto_rows_with_a_blank_gutter_and_scrolls_by_rows() {
         scroll > 31,
         "scrolled {scroll} rows: more than the diff's 31 lines, since each wraps"
     );
+}
+
+/// A frame of the Changes view at the bottom of a diff at the cap: 20000 lines of 200
+/// characters in a diff column 60 wide. Run it in release:
+/// `cargo test --release --lib changes_frame_at_the_bottom_of_a_capped_diff -- --ignored --nocapture`.
+#[test]
+#[ignore = "manual Changes view frame profile"]
+fn changes_frame_at_the_bottom_of_a_capped_diff() {
+    let mut diff = FileDiff {
+        lines: vec![DiffLine {
+            kind: DiffLineKind::Hunk,
+            old: None,
+            new: None,
+            text: "@@ -0,0 +1,20000 @@".into(),
+        }],
+        ..FileDiff::default()
+    };
+    for index in 1..20_000 {
+        let mut text = format!("{index} ");
+        while text.len() < 200 {
+            text.push_str("word ");
+        }
+        text.truncate(200);
+        diff.lines.push(DiffLine {
+            kind: DiffLineKind::Added,
+            old: None,
+            new: Some(index),
+            text,
+        });
+    }
+    let (mut state, generation) = opened_with(sets());
+    state.receive_changes_diff(generation, "errand:ansel-fix", "src/lib.rs", false, diff);
+    state.handle_input_bytes(b"\t");
+    state.handle_input_bytes(b"\t");
+    // 135 columns: the three columns, the diff's 60 wide.
+    state.compose(135, 40).expect("frame");
+    assert_eq!(state.hits.changes_diff.width, 60);
+    state.handle_input_bytes(b"G");
+    state.compose(135, 40).expect("frame");
+    let frames = 50;
+    let start = std::time::Instant::now();
+    for _ in 0..frames {
+        state.compose(135, 40).expect("frame");
+    }
+    let per_frame = start.elapsed() / frames;
+    let screen = rows(&state.compose(135, 40).expect("frame")).join("\n");
+    assert!(screen.contains("19999 +"), "at the bottom:\n{screen}");
+    println!("changes frame at the bottom of a capped diff: {per_frame:?}");
 }
 
 #[test]

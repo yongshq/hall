@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::client::changes::{ChangeSet, ChangedFile, DiffLine, DiffLineKind, FileDiff};
-use crate::client::shell::changes::{ChangesFocus, ClientChangesOverlay};
+use crate::client::shell::changes::{diff_key, ChangesFocus, ClientChangesOverlay};
 
 /// Where the view drew what the mouse and the keys need to know.
 #[derive(Debug, Default)]
@@ -530,32 +530,47 @@ fn render_diff(
         message(b, text, p.overlay1);
         return (height, 0);
     }
-    let layout = DiffLayout::new(diff, body.width as usize);
-    let total = diff
-        .lines
-        .iter()
-        .map(|line| layout.rows(line))
-        .sum::<usize>()
-        + usize::from(diff.truncated);
+    let width = body.width as usize;
+    let key = o
+        .selected()
+        .map(|(set, _)| diff_key(set, file))
+        .unwrap_or_default();
+    let mut cached = o.diff_layout.borrow_mut();
+    if !cached
+        .as_ref()
+        .is_some_and(|layout| layout.fits(&key, diff, width))
+    {
+        *cached = None;
+    }
+    let layout = cached.get_or_insert_with(|| DiffLayout::new(key, diff, width));
+    let total = layout.total() + usize::from(diff.truncated);
     let max_scroll = total.saturating_sub(height);
     let scroll = o.diff_scroll.min(max_scroll);
-    render_diff_lines(b, body, diff, &layout, scroll, base, p);
+    render_diff_lines(b, body, diff, layout, scroll, base, p);
     (height, max_scroll)
 }
 
 /// How a diff's lines fold into rows at one width: a line wider than the column wraps onto
-/// rows below it, whose number gutter is left blank.
-struct DiffLayout {
+/// rows below it, whose number gutter is left blank. Built once per diff and width and kept in
+/// the overlay, so a frame wraps only the lines it draws.
+#[derive(Debug)]
+pub(crate) struct DiffLayout {
+    /// The diff it was built for (set key, path, uncommitted), its line count and the width.
+    key: (String, String, bool),
+    lines: usize,
+    width: usize,
     /// The digits of the widest line number.
     digits: usize,
     /// Columns a hunk header's text gets, after its leading space.
     hunk_width: usize,
     /// Columns a line's text gets, after the gutter and its marker.
     text_width: usize,
+    /// The first row of each line, then the diff's row count.
+    starts: Vec<usize>,
 }
 
 impl DiffLayout {
-    fn new(diff: &FileDiff, width: usize) -> Self {
+    fn new(key: (String, String, bool), diff: &FileDiff, width: usize) -> Self {
         let widest = diff
             .lines
             .iter()
@@ -564,11 +579,32 @@ impl DiffLayout {
             .max()
             .unwrap_or(0);
         let digits = widest.to_string().len().max(2);
-        Self {
+        let mut layout = Self {
+            key,
+            lines: diff.lines.len(),
+            width,
             digits,
             hunk_width: width.saturating_sub(1).max(1),
             text_width: width.saturating_sub(digits * 2 + 3).max(1),
+            starts: Vec::with_capacity(diff.lines.len() + 1),
+        };
+        let mut total = 0;
+        for line in &diff.lines {
+            layout.starts.push(total);
+            let mut rows = 0;
+            wrap_ranges(&line.text, layout.width_of(line), |_, _| {
+                rows += 1;
+                true
+            });
+            total += rows;
         }
+        layout.starts.push(total);
+        layout
+    }
+
+    /// Whether this layout is the one for `diff`, under `key`, at `width`.
+    fn fits(&self, key: &(String, String, bool), diff: &FileDiff, width: usize) -> bool {
+        self.key == *key && self.lines == diff.lines.len() && self.width == width
     }
 
     fn width_of(&self, line: &DiffLine) -> usize {
@@ -579,25 +615,24 @@ impl DiffLayout {
         }
     }
 
-    /// The rows one line takes, as `wrap_rows` cuts it, counted without building them.
-    fn rows(&self, line: &DiffLine) -> usize {
-        let width = self.width_of(line);
-        let mut rows = 1;
-        let mut used = 0;
-        for character in cleaned_chars(&line.text) {
-            let w = unicode_width::UnicodeWidthChar::width(character).unwrap_or(0);
-            if used + w > width && used > 0 {
-                rows += 1;
-                used = 0;
-            }
-            used += w;
-        }
-        rows
+    /// Rows all the lines take.
+    fn total(&self) -> usize {
+        self.starts.last().copied().unwrap_or(0)
+    }
+
+    /// The line row `row` falls in, and how many of that line's rows lie above it.
+    fn line_at(&self, row: usize) -> (usize, usize) {
+        let line = self
+            .starts
+            .partition_point(|&start| start <= row)
+            .saturating_sub(1);
+        (line, row - self.starts.get(line).copied().unwrap_or(0))
     }
 }
 
 /// Draws the diff's rows from row `scroll` on: each line's first row with its numbers and
-/// marker, its wrapped rows below with the gutter blank, all in the line's colour.
+/// marker, its wrapped rows below with the gutter blank, all in the line's colour. Only the
+/// lines in view are wrapped.
 fn render_diff_lines(
     b: &mut Buffer,
     body: Rect,
@@ -612,18 +647,13 @@ fn render_diff_lines(
     let number =
         |n: Option<usize>| n.map_or_else(|| " ".repeat(digits), |n| format!("{n:>digits$}"));
     let blank_gutter = " ".repeat(digits * 2 + 2);
-    // Rows above the view, skipped whole lines at a time.
-    let mut skip = scroll;
+    let (first, mut skip) = layout.line_at(scroll);
     let mut row = 0;
-    for line in &diff.lines {
+    for line in diff.lines.iter().skip(first) {
         if row >= height {
             break;
         }
-        let rows = wrap_rows(&line.text, layout.width_of(line));
-        if skip >= rows.len() {
-            skip -= rows.len();
-            continue;
-        }
+        let rows = wrap_rows(&line.text, layout.width_of(line), skip + height - row);
         let (marker, style) = match line.kind {
             DiffLineKind::Hunk => ("", base.fg(p.blue).bg(p.surface0)),
             DiffLineKind::Context => (" ", base.fg(p.text)),
@@ -671,23 +701,84 @@ fn render_diff_lines(
     }
 }
 
-/// A diff line cleaned (`clean`) and cut into rows of at most `width` columns, a wide
-/// character never split across two; an empty line is one empty row.
-fn wrap_rows(text: &str, width: usize) -> Vec<String> {
-    let mut rows = Vec::new();
-    let mut row = String::new();
+/// The first `limit` rows of a diff line cleaned (`clean`) and wrapped to `width` columns as
+/// `wrap_ranges` cuts it; an empty line is one empty row.
+fn wrap_rows(text: &str, width: usize, limit: usize) -> Vec<String> {
+    let mut ranges = Vec::new();
+    wrap_ranges(text, width, |start, end| {
+        ranges.push(start..end);
+        ranges.len() < limit
+    });
+    let end = ranges.last().map_or(0, |range| range.end);
+    let chars: Vec<char> = cleaned_chars(text).take(end).collect();
+    ranges
+        .into_iter()
+        .map(|range| chars[range].iter().collect())
+        .collect()
+}
+
+/// Cuts a cleaned diff line into rows of at most `width` columns, as a pull request page
+/// soft-wraps it: at a space, the word after it carried whole onto the next row, or at the
+/// character when a word is wider than the column, a wide character never split across two.
+/// The space a row breaks at is dropped, so no row after the first starts with a space. Calls
+/// `row` with each row's char range (into `cleaned_chars`) in order, until it returns false.
+fn wrap_ranges(text: &str, width: usize, mut row: impl FnMut(usize, usize) -> bool) {
+    // The current row starts at `start` and has `used` columns.
+    let mut start = 0;
     let mut used = 0;
-    for character in cleaned_chars(text) {
+    // The row's last space after its first character, with the columns after it.
+    let mut space: Option<(usize, usize)> = None;
+    // A row just broke at a space: the spaces that follow are dropped until a word.
+    let mut dropping = false;
+    let mut end = 0;
+    for (index, character) in cleaned_chars(text).enumerate() {
+        end = index + 1;
         let w = unicode_width::UnicodeWidthChar::width(character).unwrap_or(0);
-        if used + w > width && used > 0 {
-            rows.push(std::mem::take(&mut row));
-            used = 0;
+        if dropping {
+            if character == ' ' {
+                continue;
+            }
+            dropping = false;
+            start = index;
         }
-        row.push(character);
+        if used + w > width && used > 0 {
+            if character == ' ' {
+                if !row(start, index) {
+                    return;
+                }
+                dropping = true;
+                used = 0;
+                space = None;
+                continue;
+            }
+            match space {
+                Some((at, after)) if after + w <= width => {
+                    if !row(start, at) {
+                        return;
+                    }
+                    start = at + 1;
+                    used = after;
+                }
+                _ => {
+                    if !row(start, index) {
+                        return;
+                    }
+                    start = index;
+                    used = 0;
+                }
+            }
+            space = None;
+        }
+        if character == ' ' && index > start {
+            space = Some((index, 0));
+        } else if let Some((_, after)) = space.as_mut() {
+            *after += w;
+        }
         used += w;
     }
-    rows.push(row);
-    rows
+    if !dropping {
+        row(start, end);
+    }
 }
 
 /// A diff line made safe to draw: tabs as four spaces, other control characters dropped.
@@ -741,4 +832,75 @@ fn fit_start(text: &str, width: usize) -> String {
     let mut out = String::from(if width > 0 { "…" } else { "" });
     out.extend(kept.into_iter().rev());
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wrapped(text: &str, width: usize) -> Vec<String> {
+        wrap_rows(text, width, usize::MAX)
+    }
+
+    #[test]
+    fn a_line_wraps_at_spaces_and_drops_the_space_it_breaks_at() {
+        assert_eq!(
+            wrapped("word9 word10 word11 word20", 10),
+            vec!["word9", "word10", "word11", "word20"]
+        );
+        assert_eq!(wrapped("aa bb cc dd", 5), vec!["aa bb", "cc dd"]);
+        // A run of spaces at the break is dropped whole: the next row starts at the word.
+        assert_eq!(wrapped("aaaa     bbbb", 5), vec!["aaaa ", "bbbb"]);
+        // Spaces past the end of a full row make no empty row.
+        assert_eq!(wrapped("abcde   ", 5), vec!["abcde"]);
+        // A tab is four spaces, a place to break like any other.
+        assert_eq!(wrapped("abc\tdef", 5), vec!["abc  ", "def"]);
+    }
+
+    #[test]
+    fn a_word_wider_than_the_column_breaks_at_the_character() {
+        assert_eq!(
+            wrapped("go abcdefghijkl end", 5),
+            vec!["go", "abcde", "fghij", "kl", "end"]
+        );
+        // A wide character is never split across two rows.
+        assert_eq!(wrapped("漢字漢字", 5), vec!["漢字", "漢字"]);
+        assert_eq!(wrapped("", 5), vec![""]);
+    }
+
+    #[test]
+    fn rows_start_after_any_indent_and_the_count_matches_what_is_drawn() {
+        let line = DiffLine {
+            kind: DiffLineKind::Added,
+            old: None,
+            new: Some(1),
+            text: "    let value = compute(first_argument, second_argument);".into(),
+        };
+        let diff = FileDiff {
+            lines: vec![line.clone(), line],
+            ..FileDiff::default()
+        };
+        let key = ("errand:a".to_owned(), "a.rs".to_owned(), false);
+        let layout = DiffLayout::new(key.clone(), &diff, 30);
+        let rows = wrapped(&diff.lines[0].text, layout.text_width);
+        assert_eq!(
+            rows,
+            vec![
+                "    let value =",
+                "compute(first_argument,",
+                "second_argument);"
+            ]
+        );
+        assert_eq!(layout.total(), 6);
+        assert_eq!(layout.line_at(0), (0, 0));
+        assert_eq!(layout.line_at(4), (1, 1));
+        assert_eq!(layout.text_width, 23);
+        assert!(layout.fits(&key, &diff, 30));
+        assert!(!layout.fits(&key, &diff, 31), "a resize lays out again");
+        // Only the rows asked for are built.
+        assert_eq!(
+            wrap_rows(&diff.lines[0].text, layout.text_width, 2).len(),
+            2
+        );
+    }
 }

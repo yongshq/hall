@@ -275,7 +275,8 @@ Hall is a modified version of herdr v0.9.0 (commit b99002ac99b09e00b4ca692436cb1
 | `src/client/shell/global_menu.rs` | The menu lists "changes", before "detach". |
 | `src/client/shell/worktrees.rs` | The worktree result match covers the Changes view's pane list request. |
 | `src/client/shell/tests/chrome_context.rs` | The global menu test picks "detach" one row lower, below "changes". |
-| `src/client/shell/overlays.rs` | The Changes view is drawn by `changes_render`, and its geometry returned with the overlay. |
+| `src/client/shell/overlays.rs` | The Changes view is drawn by `changes_render`, and its geometry returned with the overlay; its diff layout type is passed up to the view's state, which keeps it between frames. |
+| `src/client/shell/render.rs` | Passes the Changes view's diff layout type on to the shell, where the view's state keeps it. |
 | `src/client/shell/composition.rs` | The view's geometry goes to the hit map, and its diff scroll is kept within the diff. |
 | `src/client/shell/overlay_input.rs` | Keys go to the Changes view while it is open. |
 | `src/client/shell/mouse.rs` | The mouse goes to the Changes view while it is open: the wheel scrolls the column under it, a click selects a set or a file. |
@@ -284,4 +285,4 @@ Hall is a modified version of herdr v0.9.0 (commit b99002ac99b09e00b4ca692436cb1
 | `src/server/client_commands.rs` | The client's lane takes `pane.list` (read only), so the Changes view reads each pane's working directory as it is now; a client facing an older server uses its snapshot. |
 | `tests/fixtures/endpoint-method-shapes-v1.json` | The shape digest of `pane.list`, newly advertised on the client's lane; every existing method's shape is unchanged. |
 | `docs/next/website/src/data/config-reference.json` | `keys.changes`. |
-| `docs/next/website/src/content/docs/keyboard.mdx` | The Changes view: what it lists (an errand's uncommitted edits under its commits, untracked symlinks, repositories and directories), its keys, its narrow layouts, long lines wrapped; a landed errand shows only its worktree's uncommitted edits. |
+| `docs/next/website/src/content/docs/keyboard.mdx` | The Changes view: what it lists (an errand's uncommitted edits under its commits, untracked symlinks, repositories and directories), its keys, its narrow layouts, long lines wrapped at spaces; a landed errand shows only its worktree's uncommitted edits. |

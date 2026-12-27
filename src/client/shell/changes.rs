@@ -56,6 +56,8 @@ pub(crate) struct ClientChangesOverlay {
     pub(crate) diffs: HashMap<(String, String, bool), FileDiff>,
     /// A word on what the view could not look at.
     pub(crate) note: Option<String>,
+    /// The selected diff's rows at the width last drawn, built again when either changes.
+    pub(crate) diff_layout: std::cell::RefCell<Option<super::render::DiffLayout>>,
 }
 
 impl ClientChangesOverlay {
@@ -89,7 +91,7 @@ impl ClientChangesOverlay {
 
 /// A file's diff is kept by its set, its path and whether it is an uncommitted edit, since an
 /// errand's set can list one path twice: in its commits and in its copy.
-fn diff_key(set: &ChangeSet, file: &ChangedFile) -> (String, String, bool) {
+pub(crate) fn diff_key(set: &ChangeSet, file: &ChangedFile) -> (String, String, bool) {
     (set.key.clone(), file.path.clone(), file.uncommitted)
 }
 
@@ -221,6 +223,7 @@ impl ClientShellState {
         changes.generation = generation;
         changes.loading = true;
         changes.diffs.clear();
+        changes.diff_layout.take();
         outcome.repaint = true;
         let local = self.active_endpoint_id == ClientEndpointId::Local;
         let pane_list =
@@ -325,6 +328,7 @@ impl ClientShellState {
                 diff_scroll: 0,
                 diffs: HashMap::new(),
                 note: None,
+                diff_layout: std::cell::RefCell::new(None),
             },
         )));
         self.start_changes_scan(outcome);
@@ -396,6 +400,8 @@ impl ClientShellState {
         changes
             .diffs
             .insert((set_key.to_owned(), path.to_owned(), uncommitted), diff);
+        // A diff read again may differ from the one laid out.
+        changes.diff_layout.take();
         changes.selected().is_some_and(|(set, file)| {
             set.key == set_key
                 && file.is_some_and(|f| f.path == path && f.uncommitted == uncommitted)
