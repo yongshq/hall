@@ -240,7 +240,7 @@ fn render_panel_header(
         right,
         &count_forms(
             format!("  {files} file{}", plural(files)),
-            None,
+            Vec::new(),
             added,
             removed,
             base,
@@ -480,7 +480,8 @@ fn render_panel_list(
 }
 
 /// A set's state, file count and lines; under a filter, how many of its files it keeps
-/// (`6 of 36 files`) and the lines of those.
+/// (`6 of 36 files`) and the lines of those. The count always shows whole: when not even its
+/// barest form (`18`, `6/36`) fits after the state, the state is cut, never the count.
 fn render_set_detail(
     b: &mut Buffer,
     rect: Rect,
@@ -492,16 +493,6 @@ fn render_set_detail(
     let set = &o.sets[index];
     let right = rect.right();
     let mut x = rect.x + 4.min(rect.width);
-    if let Some(state) = set.state.as_deref() {
-        let color = match state {
-            "working" => p.yellow,
-            "done" => p.green,
-            "failed" | "blocked" | "needs-decision" => p.red,
-            _ => p.overlay1,
-        };
-        x = put_segment(b, x, rect.y, right, state, style.fg(color));
-        x = put_segment(b, x, rect.y, right, " · ", style.fg(p.overlay0));
-    }
     let count = set.files.len() + set.more_files;
     let files: Vec<&ChangedFile> = set
         .files
@@ -510,31 +501,54 @@ fn render_set_detail(
         .filter(|&(file, _)| o.shown(index, file))
         .map(|(_, file)| file)
         .collect();
-    let (text, short) = if o.filtering() {
+    let (text, shorter) = if o.filtering() {
         (
             format!("{} of {count} file{}", files.len(), plural(count)),
-            Some(format!("{} of {count}", files.len())),
+            vec![
+                format!("{} of {count}", files.len()),
+                format!("{}/{count}", files.len()),
+            ],
         )
     } else {
-        (format!("{count} file{}", plural(count)), None)
+        (
+            format!("{count} file{}", plural(count)),
+            vec![count.to_string()],
+        )
     };
     let added: usize = files.iter().filter_map(|file| file.added).sum();
     let removed: usize = files.iter().filter_map(|file| file.removed).sum();
-    put_whole(
-        b,
-        x,
-        rect.y,
-        right,
-        &count_forms(text, short, added, removed, style, p),
-    );
+    let forms = count_forms(text, shorter, added, removed, style, p);
+    if let Some(state) = set.state.as_deref() {
+        let color = match state {
+            "working" => p.yellow,
+            "done" => p.green,
+            "failed" | "blocked" | "needs-decision" => p.red,
+            _ => p.overlay1,
+        };
+        let separator = " · ";
+        let barest = forms.last().map_or(0, |form| {
+            form.iter()
+                .map(|(text, _)| display_width(text) as usize)
+                .sum::<usize>()
+        });
+        let room = (right.saturating_sub(x) as usize)
+            .saturating_sub(display_width(separator) as usize + barest);
+        let state = fit_end(state, room);
+        // A cut state keeps at least one letter before its ellipsis, or goes with its `·`.
+        if !state.is_empty() && state != "…" {
+            x = put_segment(b, x, rect.y, right, &state, style.fg(color));
+            x = put_segment(b, x, rect.y, right, separator, style.fg(p.overlay0));
+        }
+    }
+    put_whole(b, x, rect.y, right, &forms);
 }
 
 /// A line's file count and lines, `12 files +250012 -22`, from its fullest form to its
-/// shortest: the removed lines go first, then the added, then the count's own short form
-/// (`12 of 18` for `12 of 18 files`) when it has one.
+/// shortest: the removed lines go first, then the added, then the count's own shorter forms
+/// (`12 of 18`, then `12/18`, for `12 of 18 files`) when it has them.
 fn count_forms(
     count: String,
-    short: Option<String>,
+    shorter: Vec<String>,
     added: usize,
     removed: usize,
     style: Style,
@@ -548,7 +562,11 @@ fn count_forms(
         vec![count.clone(), added],
         vec![count],
     ];
-    forms.extend(short.map(|short| vec![(short, style.fg(p.overlay1))]));
+    forms.extend(
+        shorter
+            .into_iter()
+            .map(|short| vec![(short, style.fg(p.overlay1))]),
+    );
     forms
 }
 
@@ -1366,39 +1384,70 @@ mod tests {
             let mut b = Buffer::empty(area);
             render_changes_panel(&mut b, area, None, panel, None, &p);
             let row = |y: u16| -> String { (0..width).map(|x| b[(x, y)].symbol()).collect() };
-            // The header, and the set's line under its group and label.
-            let set_line = (2..12)
-                .map(row)
-                .find(|line| {
-                    line.contains("file") || line.trim_start().starts_with(char::is_numeric)
-                })
-                .unwrap_or_default();
-            (row(0), set_line)
+            // The header, and the set's line: the row under its label.
+            let label = (2..11)
+                .find(|&y| row(y).contains("r: uncommitted"))
+                .unwrap_or_else(|| panic!("{width}: no set label drawn"));
+            (row(0), row(label + 1))
         };
         // From the narrowest panel drawn (a 70 or 90 column hall) to one wide enough for all.
-        let check = |panel: &ClientChangesPanel, header_ok: &[&str], set_ok: &[&str]| {
-            for width in CHANGES_MIN_WIDTH..=60 {
-                let (header, set) = draw(panel, width);
-                for n in numbers(&header) {
-                    assert!(header_ok.contains(&n.as_str()), "{width}: {header:?}");
+        // `counted` are the numbers the set's line keeps at every width.
+        let check =
+            |panel: &ClientChangesPanel, header_ok: &[&str], set_ok: &[&str], counted: &[&str]| {
+                for width in CHANGES_MIN_WIDTH..=60 {
+                    let (header, set) = draw(panel, width);
+                    for n in numbers(&header) {
+                        assert!(header_ok.contains(&n.as_str()), "{width}: {header:?}");
+                    }
+                    let drawn = numbers(&set);
+                    for n in &drawn {
+                        assert!(set_ok.contains(&n.as_str()), "{width}: {set:?}");
+                    }
+                    for n in counted {
+                        assert!(drawn.iter().any(|d| d == n), "{width}: {set:?}");
+                    }
                 }
-                for n in numbers(&set) {
-                    assert!(set_ok.contains(&n.as_str()), "{width}: {set:?}");
-                }
-            }
-            let (header, set) = draw(panel, 60);
-            assert_eq!(numbers(&header), header_ok, "{header:?}");
-            assert_eq!(numbers(&set), set_ok, "{set:?}");
-        };
-        check(&panel, &["18", "250012", "22"], &["18", "250012", "22"]);
-        panel.search.query = "needle".into();
-        panel.refresh_hits();
-        assert!(panel.filtering());
-        check(&panel, &["12"], &["12", "18", "100012", "16"]);
-        // At the narrowest, each line still says how many files it counts.
-        let (header, set) = draw(&panel, CHANGES_MIN_WIDTH);
-        assert!(header.contains(" 12 match"), "{header:?}");
-        assert!(set.contains("12 of 18"), "{set:?}");
+                let (header, set) = draw(panel, 60);
+                assert_eq!(numbers(&header), header_ok, "{header:?}");
+                assert_eq!(numbers(&set), set_ok, "{set:?}");
+            };
+        // No state, then the states the line draws before its count, `needs-decision` the
+        // longest.
+        for state in [
+            None,
+            Some("working"),
+            Some("blocked"),
+            Some("needs-decision"),
+        ] {
+            panel.sets[0].state = state.map(str::to_owned);
+            panel.search.query.clear();
+            panel.refresh_hits();
+            assert!(!panel.filtering());
+            check(
+                &panel,
+                &["18", "250012", "22"],
+                &["18", "250012", "22"],
+                &["18"],
+            );
+            let (_, set) = draw(&panel, CHANGES_MIN_WIDTH);
+            assert!(set.contains(" 18"), "{state:?}: {set:?}");
+            panel.search.query = "needle".into();
+            panel.refresh_hits();
+            assert!(panel.filtering());
+            check(
+                &panel,
+                &["12"],
+                &["12", "18", "100012", "16"],
+                &["12", "18"],
+            );
+            // At the narrowest, each line still says how many files it counts.
+            let (header, set) = draw(&panel, CHANGES_MIN_WIDTH);
+            assert!(header.contains(" 12 match"), "{state:?}: {header:?}");
+            assert!(
+                set.contains("12 of 18") || set.contains("12/18"),
+                "{state:?}: {set:?}"
+            );
+        }
     }
 
     fn wrapped(text: &str, width: usize) -> Vec<String> {
