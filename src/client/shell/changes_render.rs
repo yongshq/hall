@@ -38,7 +38,7 @@ pub(crate) fn render_changes_panel(
     let base = Style::default()
         .bg(p.sidebar_bg)
         .remove_modifier(Modifier::DIM);
-    b.set_style(area, base);
+    clear(b, area, base);
     // A rule down its left edge, as the left sidebar has down its right.
     for y in area.y..area.bottom() {
         b[(area.x, y)]
@@ -93,13 +93,7 @@ pub(crate) fn render_changes_panel(
         let style = Style::default()
             .bg(p.panel_bg)
             .remove_modifier(Modifier::DIM);
-        b.set_style(preview, style);
-        // Clear what the panes drew there.
-        for y in preview.y..preview.bottom() {
-            for x in preview.x..preview.right() {
-                b[(x, y)].set_symbol(" ");
-            }
-        }
+        clear(b, preview, style);
         let (height, max_scroll, scroll) =
             render_diff(b, preview, o, o.focus == ChangesFocus::Preview, style, p);
         render.preview = preview;
@@ -108,6 +102,17 @@ pub(crate) fn render_changes_panel(
         render.diff_scroll = Some(scroll);
     }
     render
+}
+
+/// Resets every cell of `area` to a blank in `style`: what the panes drew there goes, its
+/// bold, italics and underlines too, which a style set over it would keep.
+fn clear(b: &mut Buffer, area: Rect, style: Style) {
+    for y in area.y..area.bottom() {
+        for x in area.x..area.right() {
+            b[(x, y)].reset();
+        }
+    }
+    b.set_style(area, style);
 }
 
 /// The title, the count of files and lines, and the second row's word on loading or a note.
@@ -899,6 +904,84 @@ fn fit_start(text: &str, width: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_preview_and_the_panel_keep_nothing_of_the_panes_under_them() {
+        use crate::client::changes::{ChangeSource, ChangedFile};
+        let p = Palette::catppuccin();
+        let area = Rect::new(0, 0, 80, 12);
+        let mut b = Buffer::empty(area);
+        // Panes drawn bold, italic and underlined everywhere, as a shell prompt may be.
+        let loud = Style::default()
+            .fg(p.red)
+            .add_modifier(Modifier::BOLD | Modifier::ITALIC | Modifier::UNDERLINED);
+        for y in 0..area.height {
+            put_text(&mut b, 0, y, area.width, &"X".repeat(80), loud);
+        }
+        let mut panel = ClientChangesPanel {
+            focus: ChangesFocus::List,
+            sets: vec![ChangeSet {
+                key: "folder:/r".into(),
+                group: None,
+                label: "r: uncommitted".into(),
+                state: None,
+                source: ChangeSource::Worktree {
+                    root: "/r".into(),
+                    head: "HEAD".into(),
+                },
+                copy: None,
+                files: vec![ChangedFile {
+                    path: "a.rs".into(),
+                    old_path: None,
+                    status: 'M',
+                    added: Some(1),
+                    removed: Some(0),
+                    untracked: false,
+                    uncommitted: false,
+                    special: None,
+                }],
+                more_files: 0,
+            }],
+            ..ClientChangesPanel::default()
+        };
+        panel.diffs.insert(
+            ("folder:/r".into(), "a.rs".into(), false),
+            FileDiff {
+                lines: vec![DiffLine {
+                    kind: DiffLineKind::Context,
+                    old: Some(1),
+                    new: Some(1),
+                    text: "plain".into(),
+                }],
+                ..FileDiff::default()
+            },
+        );
+        let preview = Rect::new(0, 0, 50, 12);
+        render_changes_panel(
+            &mut b,
+            Rect::new(50, 0, 30, 12),
+            Some(preview),
+            &panel,
+            None,
+            &p,
+        );
+        for y in 0..area.height {
+            for x in 0..area.width {
+                let cell = &b[(x, y)];
+                assert_ne!(cell.symbol(), "X", "a pane's text at {x},{y}");
+                assert!(
+                    !cell
+                        .modifier
+                        .intersects(Modifier::ITALIC | Modifier::UNDERLINED),
+                    "a pane's style at {x},{y}"
+                );
+            }
+        }
+        // The diff's text row is plain: neither bold nor in the pane's colour.
+        let row: String = (0..50).map(|x| b[(x, 1)].symbol().to_owned()).collect();
+        assert!(row.contains("plain"), "{row:?}");
+        assert!((0..50).all(|x| !b[(x, 1)].modifier.contains(Modifier::BOLD)));
+    }
 
     fn wrapped(text: &str, width: usize) -> Vec<String> {
         wrap_rows(text, width, usize::MAX)
