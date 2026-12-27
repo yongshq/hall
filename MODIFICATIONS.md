@@ -355,3 +355,11 @@ The second review's findings: files whose diff was cut counted as searched, a gi
 | File | Change |
 |---|---|
 | `docs/next/website/src/content/docs/keyboard.mdx` | The panel's search: a part keeps at most 32 MB of changed lines and every set together 128 MB; the word on files searched in part, up to their diff's cut; the files after a cut read in one more `git diff`; a hide or `r` stopping a read still running. |
+
+## Changes search third repairs (2026-12-27)
+
+The third review's findings: a flaky single-thread test, a path for every file on a part's first `git diff`, notes cut on a narrow panel, the search thread's wording, glob paths in a file's own diff, a part's budget spent on its biggest files first, memory counted as changed lines alone, and a queue a panic could stop.
+
+| File | Change |
+|---|---|
+| `docs/next/website/src/content/docs/keyboard.mdx` | The panel's search: a big search runs on the one search thread; a part keeps at most 32 MB in memory, its diffs and their index together; after a cut, the files with the fewest changed lines are read first. |

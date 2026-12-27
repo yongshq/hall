@@ -1,8 +1,8 @@
 //! hall: the Changes panel's search. `/` opens a query over the panel; the list keeps only the
 //! files whose path or changed lines (added and removed, never context) hold it, smartcase, a
 //! plain substring. The first `/` reads every listed file's diff once, off the UI thread (one
-//! `git diff` per part of a set, and one more after each cut, under the caps one file's diff
-//! has), and indexes the changed lines in memory; every key after that searches the index,
+//! `git diff` per part of a set, and after a cut a few more, the smallest files first, under
+//! the caps one file's diff has), and indexes the changed lines in memory; every key after that searches the index,
 //! never git. Names are searched at once, while the files are still being read.
 //!
 //! A key searches between two frames when the lines it looks through are few (a query that
@@ -391,7 +391,8 @@ impl ClientChangesPanel {
         self.ensure_corpus();
         let mut sets = Vec::new();
         let mut read_all = Vec::new();
-        // The lines of the diffs read already count against what the search keeps in all.
+        // The diffs read already, and the index of their lines, count against what the search
+        // keeps in all.
         let mut kept = 0;
         for (set_index, set) in self.sets.iter().enumerate() {
             let mut commits = Vec::new();
@@ -400,7 +401,7 @@ impl ClientChangesPanel {
                 let corpus = Arc::make_mut(&mut self.search.corpus);
                 let slot = &mut corpus.index[set_index][file_index];
                 if let Some(read) = self.diffs.get(&diff_key(set, file)) {
-                    kept += changes::diff_bytes(read);
+                    kept += changes::resident_bytes(read);
                     *slot = Some(Arc::new(FileIndex::new(read)));
                 } else if file.special.is_some() {
                     *slot = None;

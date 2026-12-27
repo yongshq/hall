@@ -110,34 +110,42 @@ pub(crate) fn render_changes_panel(
     );
     let mut body = Rect::new(inner.x, inner.y + 2, inner.width, inner.height - 3);
     // Under a filter, a word on the files whose lines it does not look through, and one on
-    // those it looks through only up to their diff's cut, right under the query line.
+    // those it looks through only up to their diff's cut, right under the query line. Each
+    // has shorter forms, as the footers do, so a narrow panel keeps what it means.
     let (unsearched, partial) = (o.unsearched(), o.searched_in_part());
     let notes = [
         (unsearched > 0).then(|| {
-            format!(
-                " content of {unsearched} file{} not searched",
-                plural(unsearched)
-            )
+            vec![
+                format!(
+                    " content of {unsearched} file{} not searched",
+                    plural(unsearched)
+                ),
+                format!(" {unsearched} not searched"),
+            ]
         }),
         (partial > 0).then(|| {
-            format!(
-                " content of {partial} file{} searched in part",
-                plural(partial)
-            )
+            vec![
+                format!(
+                    " content of {partial} file{} searched in part",
+                    plural(partial)
+                ),
+                format!(" {partial} searched in part"),
+                format!(" {partial} in part"),
+            ]
         }),
     ];
-    for text in notes.into_iter().flatten() {
+    for forms in notes.into_iter().flatten() {
         if !o.filtering() || body.height <= 1 {
             break;
         }
-        put_text(
-            b,
-            body.x,
-            body.y,
-            body.width,
-            &fit_end(&text, body.width as usize),
-            base.fg(p.peach),
-        );
+        let width = body.width as usize;
+        let text = forms
+            .iter()
+            .find(|form| display_width(form) <= body.width)
+            .or(forms.last())
+            .map(|form| fit_end(form, width))
+            .unwrap_or_default();
+        put_text(b, body.x, body.y, body.width, &text, base.fg(p.peach));
         body.y += 1;
         body.height -= 1;
     }

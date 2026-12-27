@@ -1821,7 +1821,7 @@ fn slash_reads_each_set_once_leaving_out_the_diffs_already_read() {
     assert_eq!(
         request.budget,
         crate::client::changes::MAX_INDEX_BYTES
-            - crate::client::changes::diff_bytes(&search_diff("src/lib.rs", false))
+            - crate::client::changes::resident_bytes(&search_diff("src/lib.rs", false))
     );
     // Typing, a second /, Enter and Esc never read git again.
     for keys in [b"n".as_slice(), b"e", b"\r", b"/", b"\x7f", b"\x1b", b"/"] {
@@ -2412,6 +2412,46 @@ fn files_whose_diff_was_cut_are_counted_as_searched_only_in_part() {
         "under the query line:\n{panel}"
     );
     assert!(!panel.contains("not searched"), "{panel}");
+}
+
+#[test]
+fn a_narrow_panel_says_its_notes_in_short() {
+    let (mut state, request) = searching();
+    // The reader cuts index.html's diff and leaves search/page.css out.
+    for set in &request.sets {
+        let files = set
+            .parts
+            .iter()
+            .flat_map(|(_, files)| files)
+            .filter(|file| file.path != "search/page.css")
+            .map(|file| {
+                let mut diff = search_diff(&file.path, file.uncommitted);
+                diff.truncated = file.path == "index.html";
+                crate::client::changes::IndexedFile {
+                    path: file.path.clone(),
+                    uncommitted: file.uncommitted,
+                    index: crate::client::changes::FileIndex::new(&diff),
+                    diff,
+                }
+            })
+            .collect();
+        state.receive_changes_index(request.generation, &set.set_key, files);
+    }
+    typed(&mut state, "needle");
+    // 96 columns leave the panel 30, too few for either note in full.
+    let screen = rows(&frame_at(&mut state, (96, 40)));
+    let panel = &state.hits.changes_panel;
+    assert!(panel.width < 36, "{panel:?}");
+    let x = panel.x as usize;
+    let lines: Vec<String> = screen
+        .iter()
+        .map(|row| row.chars().skip(x).collect())
+        .collect();
+    let text = lines.join("\n");
+    assert!(lines[2].contains(" 1 not searched"), "{text}");
+    assert!(lines[3].contains(" 1 searched in part"), "{text}");
+    assert!(!text.contains("content of"), "{text}");
+    assert!(!text.contains('…'), "no note is cut: {text}");
 }
 
 #[test]
