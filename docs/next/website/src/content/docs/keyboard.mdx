@@ -59,6 +59,7 @@ Workspaces and session:
 | Close workspace | `prefix+shift+d` |
 | Goto picker | `prefix+g` |
 | Quick switch | `cmd+shift+a`, `ctrl+shift+a`, `prefix+a` |
+| Changes | `prefix+d` |
 | Toggle sidebar | `prefix+b` |
 
 Quick switch works like a browser's tab search. `cmd+shift+a` or `ctrl+shift+a` opens the goto picker already searching, with the pane you were in before this one highlighted: type to filter, Enter to go, Esc to close without changing anything. Press the key again while it is open to go to the highlighted row, so the key twice jumps to your last pane, and twice more jumps back. Hall takes these keys itself, before the pane sees them, from a pane, the reeve tree or the picker, so no terminal config is needed. `prefix+a` does the same.
@@ -71,6 +72,8 @@ Quick switch works like a browser's tab search. `cmd+shift+a` or `ctrl+shift+a` 
 - macOS has a Service, "Search man Page Index in Terminal", on `cmd+shift+a`, which can take the key while text is selected in the terminal: clear the selection first, or turn the service off in System Settings > Keyboard > Keyboard Shortcuts > Services.
 
 Setting `quick_switch` replaces all three keys, so list every key you want, for example `quick_switch = ["cmd+shift+a", "ctrl+shift+a"]`. Pressing `prefix+a` again in the picker needs a prefix the picker does not read itself, such as the default `ctrl+b`, `ctrl+a` or `f12`. A prefix the picker reads (`ctrl+p`, `ctrl+n`, `ctrl+u` or `ctrl+d` even with more modifiers, a character such as a letter alone or with shift, or Enter, Esc, Up, Down or Backspace with any modifiers or none) does its own job in the picker instead; the direct keys repeat with any prefix.
+
+Changes (`prefix+d`, or "changes" in the menu) shows the work in this hall as a pull request would, read only: on the left each errand branch not yet landed, grouped by its reeve and diffed from where it left its base (`git diff <base>...<branch>`), then, in the unowned group, the uncommitted edits of every repository a pane stands in (untracked files shown as added); in the middle the selected set's files with their status and `+added -removed` counts; on the right the selected file's unified diff, with old and new line numbers. `tab` moves between the columns, `j`/`k` and the arrows move or scroll the focused one, `pgup`/`pgdn` page, `g`/`G` go to the ends, `n`/`p` step to the next or previous file, `r` reads git again and `esc` or `q` closes. The mouse wheel scrolls the column under it. On a narrow terminal the columns fold to a list and the diff, then to the focused column alone. Errand branches come from reeve's listing (its `work` field); with an older reeve that has none, only the folders show.
 
 The full keymap and the binding syntax live in the [keybinding reference](/docs/configuration/#keybindings).
 

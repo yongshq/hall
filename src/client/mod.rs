@@ -14,6 +14,7 @@
 
 mod attach;
 mod catalog_reload;
+mod changes;
 mod clipboard_forwarding;
 mod clipboard_images;
 mod config_reload;
@@ -742,6 +743,37 @@ async fn run_client_loop(
                     handle_shell_notification_effects(effects, &state.sound_config);
                     if let Some(frame) = frame {
                         state.present_frame(frame);
+                    }
+                }
+            }
+            ClientLoopEvent::ChangesScanned(generation, sets) => {
+                if let Some(shell) = state.shell.as_mut() {
+                    let (repaint, diff) = shell.receive_changes_scan(generation, sets);
+                    if let Some(request) = diff {
+                        changes::spawn_diff(request, event_tx.clone());
+                    }
+                    if repaint {
+                        if let Some(frame) =
+                            shell.compose(state.reported_size.0, state.reported_size.1)
+                        {
+                            state.present_frame(frame);
+                        }
+                    }
+                }
+            }
+            ClientLoopEvent::ChangesDiff {
+                generation,
+                set_key,
+                path,
+                diff,
+            } => {
+                if let Some(shell) = state.shell.as_mut() {
+                    if shell.receive_changes_diff(generation, &set_key, &path, *diff) {
+                        if let Some(frame) =
+                            shell.compose(state.reported_size.0, state.reported_size.1)
+                        {
+                            state.present_frame(frame);
+                        }
                     }
                 }
             }

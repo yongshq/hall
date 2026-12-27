@@ -548,6 +548,12 @@
           "description": "Open the session navigator already searching, with the previously focused pane highlighted. Pressed again while it is open, opens the highlighted row. cmd+shift+a and ctrl+shift+a work in terminals with the kitty keyboard protocol."
         },
         {
+          "key": "keys.changes",
+          "type": "keybinding",
+          "default": "\"prefix+d\"",
+          "description": "Open the Changes view: each errand branch not yet landed and the uncommitted edits of every repository a pane stands in, with a unified diff per file."
+        },
+        {
           "key": "keys.navigate_workspace_up",
           "type": "keybinding",
           "default": "\"up\"",

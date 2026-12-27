@@ -46,6 +46,11 @@ pub(super) fn global_menu_items(
             ClientGlobalMenuAction::WhatsNew,
         ));
     }
+    // hall: the Changes view.
+    items.push((
+        "changes",
+        ClientGlobalMenuAction::Binding(crate::input::KeybindAction::Changes),
+    ));
     items.push((
         "detach",
         ClientGlobalMenuAction::Binding(crate::input::KeybindAction::Detach),

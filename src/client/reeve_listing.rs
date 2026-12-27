@@ -67,6 +67,47 @@ pub(super) struct ListedErrand {
     #[serde(default, deserialize_with = "since_or_none")]
     pub(super) since: FlagsSince,
     pub(super) session: ListedSession,
+    /// hall: where the errand's work sits, for the Changes view; none when the listing has no
+    /// `work` (an older reeve) or it does not read.
+    #[serde(default, deserialize_with = "work_or_none")]
+    pub(super) work: Option<ErrandWork>,
+}
+
+/// An errand's work as the listing's `work` names it: the primary checkout, the worktree, the
+/// branch and the base it lands on, and whether it has landed. Any of the last four may be
+/// missing (a steward's errand, one never dispatched, one torn down or whose branch was
+/// dropped).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ErrandWork {
+    pub(super) repo: String,
+    pub(super) copy: Option<String>,
+    pub(super) branch: Option<String>,
+    pub(super) base: Option<String>,
+    pub(super) landed: bool,
+}
+
+/// Reads `work` leniently: one that is not an object, or names no `repo`, is taken as none and
+/// never drops the errand; a field of the wrong type is taken as absent.
+fn work_or_none<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<ErrandWork>, D::Error> {
+    let work = serde_json::Value::deserialize(deserializer)?;
+    let text = |name: &str| {
+        work.get(name)
+            .and_then(serde_json::Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+    };
+    Ok(text("repo").map(|repo| ErrandWork {
+        repo,
+        copy: text("copy"),
+        branch: text("branch"),
+        base: text("base"),
+        landed: work
+            .get("landed")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+    }))
 }
 
 /// When the reeve's watch first judged each flag, in epoch seconds (`since`, from the first field
@@ -1030,6 +1071,56 @@ mod tests {
             parse(LISTING).unwrap().errands[0].since,
             FlagsSince::default(),
             "an older reeve's listing has no since"
+        );
+    }
+
+    #[test]
+    fn work_reads_its_fields_and_absent_or_odd_reads_as_none() {
+        let with = |work: &str| {
+            parse(&LISTING.replace(
+                "\"wedged\": false,",
+                &format!("\"wedged\": false, \"work\": {work},"),
+            ))
+            .unwrap()
+            .errands
+            .first()
+            .map(|errand| errand.work.clone())
+        };
+        assert_eq!(
+            with(
+                r#"{ "repo": "/r/hall", "copy": "/r/hall.worktrees/x", "branch": "feat/x", "base": "main", "landed": false }"#
+            ),
+            Some(Some(ErrandWork {
+                repo: "/r/hall".into(),
+                copy: Some("/r/hall.worktrees/x".into()),
+                branch: Some("feat/x".into()),
+                base: Some("main".into()),
+                landed: false,
+            }))
+        );
+        assert_eq!(
+            with(
+                r#"{ "repo": "/r/hall", "copy": null, "branch": null, "base": null, "landed": true }"#
+            ),
+            Some(Some(ErrandWork {
+                repo: "/r/hall".into(),
+                copy: None,
+                branch: None,
+                base: None,
+                landed: true,
+            }))
+        );
+        for odd in ["null", "7", r#"{ "copy": "/x" }"#, r#"{ "repo": 3 }"#] {
+            assert_eq!(
+                with(odd),
+                Some(None),
+                "{odd} keeps the errand, with no work"
+            );
+        }
+        assert_eq!(
+            parse(LISTING).unwrap().errands[0].work,
+            None,
+            "an older reeve's listing has no work"
         );
     }
 

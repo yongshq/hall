@@ -604,12 +604,24 @@ impl ClientShellState {
                 self.hits.release_notes_scrollbar = rendered.release_notes_scrollbar;
                 self.hits.release_notes_scroll_metrics = rendered.release_notes_scroll_metrics;
                 self.hits.release_notes_max_scroll = rendered.release_notes_max_scroll;
+                let changes = rendered.changes.unwrap_or_default();
+                self.hits.changes_sets = changes.sets;
+                self.hits.changes_files = changes.files;
+                self.hits.changes_diff = changes.diff;
+                self.hits.changes_set_rows = changes.set_rows;
+                self.hits.changes_file_rows = changes.file_rows;
+                self.hits.changes_list_height = changes.list_height;
+                self.hits.changes_diff_height = changes.diff_height;
+                self.hits.changes_diff_max_scroll = changes.diff_max_scroll;
                 rendered.cursor
             };
             frame.replace_from_ratatui_buffer_preserving_effects(&composed, cursor);
         }
         if let Some(ClientShellOverlay::Help(help)) = self.overlay.as_mut() {
             help.scroll = help.scroll.min(self.hits.help_max_scroll);
+        }
+        if let Some(ClientShellOverlay::Changes(changes)) = self.overlay.as_mut() {
+            changes.diff_scroll = changes.diff_scroll.min(self.hits.changes_diff_max_scroll);
         }
         if let Some(ClientShellOverlay::ProductAnnouncement(announcement)) = self.overlay.as_mut() {
             announcement.scroll = announcement

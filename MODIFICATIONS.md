@@ -1,6 +1,6 @@
 # Modifications to herdr
 
-Hall is a modified version of herdr v0.9.0 (commit b99002ac99b09e00b4ca692436cb15a6b0d676f1), Apache-2.0; see [NOTICE](NOTICE). Every herdr file hall changes is listed here, kept current with each change. Files hall adds (`crates/`, `scripts/`, hall's own `docs/*.md`, `docs/adr/`, `docs/research/`, `GLOSSARY.md`, `NOTICE`, this file, `tests/hall_separation.rs`, `tests/hall_stop_guard.rs`, `tests/fixtures/hall-endpoint-welcome-1001.json`, `src/client/reeve_listing.rs`, `src/client/shell/reeve_tree.rs`, `src/client/shell/reeve_alerts.rs`, `src/client/shell/tests/reeve_tree.rs` and `src/client/shell/tests/reeve_alerts.rs`) are hall's own and not listed.
+Hall is a modified version of herdr v0.9.0 (commit b99002ac99b09e00b4ca692436cb15a6b0d676f1), Apache-2.0; see [NOTICE](NOTICE). Every herdr file hall changes is listed here, kept current with each change. Files hall adds (`crates/`, `scripts/`, hall's own `docs/*.md`, `docs/adr/`, `docs/research/`, `GLOSSARY.md`, `NOTICE`, this file, `tests/hall_separation.rs`, `tests/hall_stop_guard.rs`, `tests/fixtures/hall-endpoint-welcome-1001.json`, `src/client/reeve_listing.rs`, `src/client/shell/reeve_tree.rs`, `src/client/shell/reeve_alerts.rs`, `src/client/shell/tests/reeve_tree.rs`, `src/client/shell/tests/reeve_alerts.rs`, `src/client/changes.rs`, `src/client/shell/changes.rs`, `src/client/shell/changes_render.rs` and `src/client/shell/tests/changes.rs`) are hall's own and not listed.
 
 ## Repository and build
 
@@ -256,3 +256,32 @@ Hall is a modified version of herdr v0.9.0 (commit b99002ac99b09e00b4ca692436cb1
 | File | Change |
 |---|---|
 | `src/input/keybind_help.rs` | The help filter also searches each merged key written out in full, so `cmd+shift+a` and `ctrl+shift+a` find the `cmd|ctrl+shift+a` row; a test. |
+
+## Changes view (2026-12-27)
+
+| File | Change |
+|---|---|
+| `src/config/model.rs` | `keys.changes`, default `prefix+d`. |
+| `src/config/keybinds.rs` | `changes` in the resolved keybinds; a test of its default. |
+| `src/input/keybindings.rs` | The `Changes` action, resolved from `keys.changes`. |
+| `src/input/keybind_help.rs` | The keybind help lists the Changes view. |
+| `src/main.rs` | The default config text lists `changes`. |
+| `src/client/mod.rs` | The `changes` module; the loop takes the Changes view's scan and diff results, read off the UI thread, and asks for the diff the scan selects. |
+| `src/client/events.rs` | The `ChangesScanned` and `ChangesDiff` loop events. |
+| `src/client/shell_runtime.rs` | The `ChangesScan` and `ChangesDiff` shell actions run git on a thread of their own. |
+| `src/client/shell.rs` | The `changes` module. |
+| `src/client/shell/state.rs` | The `Changes` overlay and its kind; the two shell actions; the `ChangesPanes` request kind, the server's pane list the view takes its folders from (a snapshot can hold a working directory from before a `cd`); the view's columns, rows and diff scroll in the hit map. |
+| `src/client/shell/actions.rs` | `Changes` opens the view; the server's pane list it asks for goes back to it. |
+| `src/client/shell/global_menu.rs` | The menu lists "changes", before "detach". |
+| `src/client/shell/worktrees.rs` | The worktree result match covers the Changes view's pane list request. |
+| `src/client/shell/tests/chrome_context.rs` | The global menu test picks "detach" one row lower, below "changes". |
+| `src/client/shell/overlays.rs` | The Changes view is drawn by `changes_render`, and its geometry returned with the overlay. |
+| `src/client/shell/composition.rs` | The view's geometry goes to the hit map, and its diff scroll is kept within the diff. |
+| `src/client/shell/overlay_input.rs` | Keys go to the Changes view while it is open. |
+| `src/client/shell/mouse.rs` | The mouse goes to the Changes view while it is open: the wheel scrolls the column under it, a click selects a set or a file. |
+| `src/client/shell/input_source.rs` | The Changes view asks for ASCII input, as the help does, for its letter keys. |
+| `src/client/shell/tests/mod.rs` | The `changes` test module. |
+| `src/server/client_commands.rs` | The client's lane takes `pane.list` (read only), so the Changes view reads each pane's working directory as it is now; a client facing an older server uses its snapshot. |
+| `tests/fixtures/endpoint-method-shapes-v1.json` | The shape digest of `pane.list`, newly advertised on the client's lane; every existing method's shape is unchanged. |
+| `docs/next/website/src/data/config-reference.json` | `keys.changes`. |
+| `docs/next/website/src/content/docs/keyboard.mdx` | The Changes view: what it lists, its keys, its narrow layouts. |

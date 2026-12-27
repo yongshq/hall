@@ -152,6 +152,7 @@ const DEFAULT_CONFIG: &str = r##"# hall configuration
 # workspace_picker = "prefix+w"
 # goto = "prefix+g"
 # quick_switch = ["prefix+a", "cmd+shift+a", "ctrl+shift+a"] # goto opened searching, last pane highlighted; press again to open the highlighted row; cmd/ctrl+shift+a need the kitty keyboard protocol (Ghostty, kitty, WezTerm, iTerm2 CSI u); kitty holds ctrl+shift+a for its own key sequences until you `map kitty_mod+a`, and iTerm2's Edit menu may take cmd+shift+a
+# changes = "prefix+d" # the Changes view: unlanded errand branches and uncommitted edits, diff per file
 # new_workspace = "prefix+shift+n"
 # new_worktree = "prefix+shift+g"
 # open_worktree = ""    # optional, unset by default

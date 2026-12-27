@@ -329,6 +329,7 @@ pub struct Keybinds {
     pub workspace_picker: ActionKeybinds,
     pub goto: ActionKeybinds,
     pub quick_switch: ActionKeybinds,
+    pub changes: ActionKeybinds,
     pub detach: ActionKeybinds,
     pub reload_config: ActionKeybinds,
     pub open_notification_target: ActionKeybinds,
@@ -498,6 +499,7 @@ impl Config {
             workspace_picker: empty_action!(),
             goto: empty_action!(),
             quick_switch: empty_action!(),
+            changes: empty_action!(),
             detach: empty_action!(),
             reload_config: empty_action!(),
             open_notification_target: empty_action!(),
@@ -627,6 +629,7 @@ impl Config {
             apply_action!(keybinds.workspace_picker, workspace_picker, source);
             apply_action!(keybinds.goto, goto, source);
             apply_action!(keybinds.quick_switch, quick_switch, source);
+            apply_action!(keybinds.changes, changes, source);
             apply_action!(keybinds.detach, detach, source);
             apply_action!(keybinds.reload_config, reload_config, source);
             apply_action!(
@@ -1601,6 +1604,18 @@ next_tab = "prefix+n"
             binding_triggers(&kb.goto),
             vec![BindingTrigger::Prefix((
                 KeyCode::Char('g'),
+                KeyModifiers::empty()
+            ))]
+        );
+    }
+
+    #[test]
+    fn changes_defaults_to_prefix_d() {
+        let kb = Config::default().keybinds();
+        assert_eq!(
+            binding_triggers(&kb.changes),
+            vec![BindingTrigger::Prefix((
+                KeyCode::Char('d'),
                 KeyModifiers::empty()
             ))]
         );

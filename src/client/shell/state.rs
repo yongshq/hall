@@ -203,6 +203,15 @@ pub(super) struct ShellHitMap {
     pub(super) release_notes_scrollbar: Rect,
     pub(super) release_notes_scroll_metrics: Option<crate::pane::ScrollMetrics>,
     pub(super) release_notes_max_scroll: usize,
+    /// hall: the Changes view's columns, their rows, and how far its diff scrolls.
+    pub(super) changes_sets: Rect,
+    pub(super) changes_files: Rect,
+    pub(super) changes_diff: Rect,
+    pub(super) changes_set_rows: Vec<(Rect, usize)>,
+    pub(super) changes_file_rows: Vec<(Rect, usize)>,
+    pub(super) changes_list_height: usize,
+    pub(super) changes_diff_height: usize,
+    pub(super) changes_diff_max_scroll: usize,
 }
 
 #[derive(Clone)]
@@ -316,6 +325,10 @@ pub(crate) enum ClientShellAction {
     },
     ReplayMouse(Vec<crossterm::event::MouseEvent>),
     Keybind(crate::input::KeybindAction),
+    /// hall: scan for the Changes view's sets, off the UI thread.
+    ChangesScan(crate::client::changes::ChangesScanRequest),
+    /// hall: read one file's diff for the Changes view, off the UI thread.
+    ChangesDiff(crate::client::changes::ChangesDiffRequest),
 }
 
 #[derive(Default)]
@@ -353,6 +366,7 @@ pub(super) enum ClientShellOverlayKind {
     ContextMenu,
     GlobalMenu,
     Settings,
+    Changes,
 }
 
 #[derive(Debug)]
@@ -659,6 +673,8 @@ pub(super) enum ClientShellOverlay {
     ContextMenu(ClientContextMenuOverlay),
     GlobalMenu(ClientGlobalMenuOverlay),
     Settings(ClientSettingsOverlay),
+    /// hall: the Changes view, a read-only pull request view of the work in this hall.
+    Changes(Box<super::changes::ClientChangesOverlay>),
 }
 
 impl ClientShellOverlay {
@@ -677,6 +693,7 @@ impl ClientShellOverlay {
             Self::ContextMenu(_) => ClientShellOverlayKind::ContextMenu,
             Self::GlobalMenu(_) => ClientShellOverlayKind::GlobalMenu,
             Self::Settings(_) => ClientShellOverlayKind::Settings,
+            Self::Changes(_) => ClientShellOverlayKind::Changes,
         }
     }
 }
@@ -736,6 +753,10 @@ pub(super) enum PendingEndpointKind {
         repeat: bool,
         generation: u64,
         session_generation: u64,
+    },
+    /// hall: the panes the Changes view's scan of that generation takes its folders from.
+    ChangesPanes {
+        generation: u64,
     },
 }
 

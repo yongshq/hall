@@ -47,6 +47,12 @@ pub(super) fn dispatch_client_shell_actions(
                     }
                 }
             }
+            shell::ClientShellAction::ChangesScan(request) => {
+                changes::spawn_scan(request, event_tx.clone());
+            }
+            shell::ClientShellAction::ChangesDiff(request) => {
+                changes::spawn_diff(request, event_tx.clone());
+            }
             shell::ClientShellAction::ReplayMouse(events) => replay_mouse.extend(events),
             shell::ClientShellAction::Keybind(action) => {
                 debug!(

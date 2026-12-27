@@ -169,6 +169,7 @@ pub(crate) fn keybind_help_groups(
                     merged_modifier_label(&keybinds.quick_switch),
                     "quick switch",
                 ),
+                entry(binding_label(&keybinds.changes), "changes (git diffs)"),
                 entry(binding_label(&keybinds.new_workspace), "new workspace"),
                 entry(binding_label(&keybinds.new_worktree), "new worktree"),
                 entry(binding_label(&keybinds.open_worktree), "open worktree"),

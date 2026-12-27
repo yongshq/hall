@@ -26,6 +26,8 @@ const CLIENT_SHELL_METHODS: &[&str] = &[
     "pane.focus_direction",
     "pane.input.set",
     "pane.link.activate",
+    // hall: the Changes view reads each pane's working directory as it is now.
+    "pane.list",
     "pane.rename",
     "pane.resize",
     "pane.scroll",

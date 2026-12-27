@@ -70,6 +70,8 @@ pub(crate) enum KeybindAction {
     Detach,
     OpenNavigator,
     QuickSwitch,
+    /// hall: open the Changes view.
+    Changes,
 }
 
 pub(crate) fn resolve_direct_binding(
@@ -154,6 +156,7 @@ pub(crate) fn resolve_non_indexed_action(
         (&keybinds.detach, KeybindAction::Detach),
         (&keybinds.goto, KeybindAction::OpenNavigator),
         (&keybinds.quick_switch, KeybindAction::QuickSwitch),
+        (&keybinds.changes, KeybindAction::Changes),
     ] {
         if action_matches(bindings, key, dispatch) {
             return Some(action);
