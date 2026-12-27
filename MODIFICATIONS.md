@@ -266,8 +266,8 @@ Hall is a modified version of herdr v0.9.0 (commit b99002ac99b09e00b4ca692436cb1
 | `src/input/keybindings.rs` | The `Changes` action, resolved from `keys.changes`. |
 | `src/input/keybind_help.rs` | The keybind help lists the Changes view. |
 | `src/main.rs` | The default config text lists `changes`. |
-| `src/client/mod.rs` | The `changes` module; the loop takes the Changes view's scan and diff results, read off the UI thread, and asks for the diff the scan selects. |
-| `src/client/events.rs` | The `ChangesScanned` and `ChangesDiff` loop events. |
+| `src/client/mod.rs` | The `changes` module; the loop takes the Changes view's scan and diff results, read off the UI thread, and asks for the diff the scan selects; a diff says whether it is an errand copy's uncommitted edit. |
+| `src/client/events.rs` | The `ChangesScanned` and `ChangesDiff` loop events; `ChangesDiff` says whether its file is an errand copy's uncommitted edit, since an errand's set can list one path in its commits and in its copy. |
 | `src/client/shell_runtime.rs` | The `ChangesScan` and `ChangesDiff` shell actions run git on a thread of their own. |
 | `src/client/shell.rs` | The `changes` module. |
 | `src/client/shell/state.rs` | The `Changes` overlay and its kind; the two shell actions; the `ChangesPanes` request kind, the server's pane list the view takes its folders from (a snapshot can hold a working directory from before a `cd`); the view's columns, rows and diff scroll in the hit map. |
@@ -284,4 +284,4 @@ Hall is a modified version of herdr v0.9.0 (commit b99002ac99b09e00b4ca692436cb1
 | `src/server/client_commands.rs` | The client's lane takes `pane.list` (read only), so the Changes view reads each pane's working directory as it is now; a client facing an older server uses its snapshot. |
 | `tests/fixtures/endpoint-method-shapes-v1.json` | The shape digest of `pane.list`, newly advertised on the client's lane; every existing method's shape is unchanged. |
 | `docs/next/website/src/data/config-reference.json` | `keys.changes`. |
-| `docs/next/website/src/content/docs/keyboard.mdx` | The Changes view: what it lists, its keys, its narrow layouts. |
+| `docs/next/website/src/content/docs/keyboard.mdx` | The Changes view: what it lists (an errand's uncommitted edits under its commits, untracked symlinks, repositories and directories), its keys, its narrow layouts, long lines wrapped. |

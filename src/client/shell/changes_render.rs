@@ -1,7 +1,7 @@
 //! hall: drawing the Changes view: sets, files and a unified diff in up to three columns.
 
 use super::*;
-use crate::client::changes::{ChangeSet, ChangedFile, DiffLineKind, FileDiff};
+use crate::client::changes::{ChangeSet, ChangedFile, DiffLine, DiffLineKind, FileDiff};
 use crate::client::shell::changes::{ChangesFocus, ClientChangesOverlay};
 
 /// Where the view drew what the mouse and the keys need to know.
@@ -340,6 +340,13 @@ fn counts(file: &ChangedFile) -> Option<(String, String)> {
     Some((format!("+{}", file.added?), format!("-{}", file.removed?)))
 }
 
+/// One line of the files column.
+enum FileRow {
+    /// The heading over an errand's uncommitted edits, after its committed files.
+    Uncommitted,
+    File(usize),
+}
+
 fn render_files(
     b: &mut Buffer,
     area: Rect,
@@ -367,17 +374,50 @@ fn render_files(
     let Some(set) = set else {
         return;
     };
+    let mut file_rows = Vec::with_capacity(set.files.len() + 1);
+    for (index, file) in set.files.iter().enumerate() {
+        if file.uncommitted && !set.files[..index].iter().any(|f| f.uncommitted) {
+            file_rows.push(FileRow::Uncommitted);
+        }
+        file_rows.push(FileRow::File(index));
+    }
+    let selected_row = file_rows
+        .iter()
+        .position(|row| matches!(row, FileRow::File(index) if *index == o.selected_file))
+        .unwrap_or(0);
     let height = body.height as usize;
-    let offset = (o.selected_file + 1).saturating_sub(height);
+    // Keep the selected file, and the heading just above it when it is the first uncommitted
+    // one, in view.
+    let keep = if selected_row > 0 && matches!(file_rows[selected_row - 1], FileRow::Uncommitted) {
+        selected_row - 1
+    } else {
+        selected_row
+    };
+    let offset = (selected_row + 1).saturating_sub(height).min(keep);
     let width = body.width as usize;
     let mut rows = 0;
-    for (index, file) in set.files.iter().enumerate().skip(offset).take(height) {
-        let y = body.y + (index - offset) as u16;
+    for (line, row) in file_rows.iter().skip(offset).take(height).enumerate() {
+        let y = body.y + line as u16;
         rows += 1;
         let rect = Rect::new(body.x, y, body.width, 1);
+        let FileRow::File(index) = *row else {
+            put_text(
+                b,
+                rect.x,
+                y,
+                rect.width,
+                &fit_end(" uncommitted", width),
+                base.fg(p.peach).add_modifier(Modifier::BOLD),
+            );
+            continue;
+        };
+        let file = &set.files[index];
         let style = row_style(index == o.selected_file, focused, base, p);
         b.set_style(rect, style);
-        let (plus, minus) = counts(file).unwrap_or_else(|| ("bin".to_owned(), String::new()));
+        let (plus, minus) = match file.special {
+            Some(special) => (special.short().to_owned(), String::new()),
+            None => counts(file).unwrap_or_else(|| ("bin".to_owned(), String::new())),
+        };
         let counts_width = plus.len() + minus.len() + usize::from(!minus.is_empty()) + 1;
         let path_width = width.saturating_sub(3 + counts_width);
         let x = put_segment(
@@ -430,10 +470,17 @@ fn render_diff(
 ) -> (usize, usize) {
     let file = o.selected().and_then(|(_, file)| file);
     let title = match file {
-        Some(file) => match file.old_path.as_deref() {
-            Some(old) => format!("{old} → {}", file.path),
-            None => file.path.clone(),
-        },
+        Some(file) => {
+            let name = match file.old_path.as_deref() {
+                Some(old) => format!("{old} → {}", file.path),
+                None => file.path.clone(),
+            };
+            if file.uncommitted {
+                format!("{name} · uncommitted")
+            } else {
+                name
+            }
+        }
         None => "diff".to_owned(),
     };
     column_title(b, area, &title, focused, base, p);
@@ -470,6 +517,10 @@ fn render_diff(
         message(b, "binary, not shown", p.overlay1);
         return (height, 0);
     }
+    if let Some(note) = diff.note.as_deref() {
+        message(b, note, p.overlay1);
+        return (height, 0);
+    }
     if diff.lines.is_empty() {
         let text = if file.old_path.is_some() {
             "renamed, content unchanged"
@@ -479,35 +530,100 @@ fn render_diff(
         message(b, text, p.overlay1);
         return (height, 0);
     }
-    let total = diff.lines.len() + usize::from(diff.truncated);
+    let layout = DiffLayout::new(diff, body.width as usize);
+    let total = diff
+        .lines
+        .iter()
+        .map(|line| layout.rows(line))
+        .sum::<usize>()
+        + usize::from(diff.truncated);
     let max_scroll = total.saturating_sub(height);
     let scroll = o.diff_scroll.min(max_scroll);
-    render_diff_lines(b, body, diff, scroll, base, p);
+    render_diff_lines(b, body, diff, &layout, scroll, base, p);
     (height, max_scroll)
 }
 
+/// How a diff's lines fold into rows at one width: a line wider than the column wraps onto
+/// rows below it, whose number gutter is left blank.
+struct DiffLayout {
+    /// The digits of the widest line number.
+    digits: usize,
+    /// Columns a hunk header's text gets, after its leading space.
+    hunk_width: usize,
+    /// Columns a line's text gets, after the gutter and its marker.
+    text_width: usize,
+}
+
+impl DiffLayout {
+    fn new(diff: &FileDiff, width: usize) -> Self {
+        let widest = diff
+            .lines
+            .iter()
+            .flat_map(|line| [line.old, line.new])
+            .flatten()
+            .max()
+            .unwrap_or(0);
+        let digits = widest.to_string().len().max(2);
+        Self {
+            digits,
+            hunk_width: width.saturating_sub(1).max(1),
+            text_width: width.saturating_sub(digits * 2 + 3).max(1),
+        }
+    }
+
+    fn width_of(&self, line: &DiffLine) -> usize {
+        if line.kind == DiffLineKind::Hunk {
+            self.hunk_width
+        } else {
+            self.text_width
+        }
+    }
+
+    /// The rows one line takes, as `wrap_rows` cuts it, counted without building them.
+    fn rows(&self, line: &DiffLine) -> usize {
+        let width = self.width_of(line);
+        let mut rows = 1;
+        let mut used = 0;
+        for character in cleaned_chars(&line.text) {
+            let w = unicode_width::UnicodeWidthChar::width(character).unwrap_or(0);
+            if used + w > width && used > 0 {
+                rows += 1;
+                used = 0;
+            }
+            used += w;
+        }
+        rows
+    }
+}
+
+/// Draws the diff's rows from row `scroll` on: each line's first row with its numbers and
+/// marker, its wrapped rows below with the gutter blank, all in the line's colour.
 fn render_diff_lines(
     b: &mut Buffer,
     body: Rect,
     diff: &FileDiff,
+    layout: &DiffLayout,
     scroll: usize,
     base: Style,
     p: &Palette,
 ) {
-    let widest = diff
-        .lines
-        .iter()
-        .flat_map(|line| [line.old, line.new])
-        .flatten()
-        .max()
-        .unwrap_or(0);
-    let digits = widest.to_string().len().max(2);
+    let digits = layout.digits;
     let height = body.height as usize;
-    for (row, line) in diff.lines.iter().skip(scroll).take(height).enumerate() {
-        let y = body.y + row as u16;
-        let rect = Rect::new(body.x, y, body.width, 1);
-        let number =
-            |n: Option<usize>| n.map_or_else(|| " ".repeat(digits), |n| format!("{n:>digits$}"));
+    let number =
+        |n: Option<usize>| n.map_or_else(|| " ".repeat(digits), |n| format!("{n:>digits$}"));
+    let blank_gutter = " ".repeat(digits * 2 + 2);
+    // Rows above the view, skipped whole lines at a time.
+    let mut skip = scroll;
+    let mut row = 0;
+    for line in &diff.lines {
+        if row >= height {
+            break;
+        }
+        let rows = wrap_rows(&line.text, layout.width_of(line));
+        if skip >= rows.len() {
+            skip -= rows.len();
+            continue;
+        }
         let (marker, style) = match line.kind {
             DiffLineKind::Hunk => ("", base.fg(p.blue).bg(p.surface0)),
             DiffLineKind::Context => (" ", base.fg(p.text)),
@@ -515,55 +631,75 @@ fn render_diff_lines(
             DiffLineKind::Removed => ("-", base.fg(p.red)),
             DiffLineKind::Note => ("", base.fg(p.overlay0).add_modifier(Modifier::ITALIC)),
         };
-        if line.kind == DiffLineKind::Hunk {
-            b.set_style(rect, style);
-            put_text(
-                b,
-                rect.x,
-                y,
-                rect.width,
-                &clean(&format!(" {}", line.text)),
-                style,
-            );
-            continue;
+        for (part, text) in rows.iter().enumerate().skip(skip) {
+            if row >= height {
+                break;
+            }
+            let y = body.y + row as u16;
+            row += 1;
+            let rect = Rect::new(body.x, y, body.width, 1);
+            if line.kind == DiffLineKind::Hunk {
+                b.set_style(rect, style);
+                put_text(b, rect.x, y, rect.width, &format!(" {text}"), style);
+                continue;
+            }
+            let (gutter, marker) = if part == 0 {
+                (
+                    format!("{} {} ", number(line.old), number(line.new)),
+                    marker,
+                )
+            } else {
+                (
+                    blank_gutter.clone(),
+                    if marker.is_empty() { "" } else { " " },
+                )
+            };
+            let x = put_segment(b, rect.x, y, rect.right(), &gutter, base.fg(p.overlay0));
+            put_segment(b, x, y, rect.right(), &format!("{marker}{text}"), style);
         }
-        let x = put_segment(
-            b,
-            rect.x,
-            y,
-            rect.right(),
-            &format!("{} {} ", number(line.old), number(line.new)),
-            base.fg(p.overlay0),
-        );
-        let text = format!("{marker}{}", clean(&line.text));
-        put_segment(b, x, y, rect.right(), &text, style);
+        skip = 0;
     }
-    if diff.truncated {
-        let shown = diff.lines.len().saturating_sub(scroll);
-        if shown < height {
-            put_text(
-                b,
-                body.x,
-                body.y + shown as u16,
-                body.width,
-                &format!(" … diff cut at {} lines", diff.lines.len()),
-                base.fg(p.yellow),
-            );
-        }
+    if diff.truncated && row < height {
+        put_text(
+            b,
+            body.x,
+            body.y + row as u16,
+            body.width,
+            &format!(" … diff cut at {} lines", diff.lines.len()),
+            base.fg(p.yellow),
+        );
     }
 }
 
-/// A diff line made safe to draw: tabs as four spaces, other control characters dropped.
-fn clean(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for character in text.chars() {
-        match character {
-            '\t' => out.push_str("    "),
-            c if c.is_control() => {}
-            c => out.push(c),
+/// A diff line cleaned (`clean`) and cut into rows of at most `width` columns, a wide
+/// character never split across two; an empty line is one empty row.
+fn wrap_rows(text: &str, width: usize) -> Vec<String> {
+    let mut rows = Vec::new();
+    let mut row = String::new();
+    let mut used = 0;
+    for character in cleaned_chars(text) {
+        let w = unicode_width::UnicodeWidthChar::width(character).unwrap_or(0);
+        if used + w > width && used > 0 {
+            rows.push(std::mem::take(&mut row));
+            used = 0;
         }
+        row.push(character);
+        used += w;
     }
-    out
+    rows.push(row);
+    rows
+}
+
+/// A diff line made safe to draw: tabs as four spaces, other control characters dropped.
+fn cleaned_chars(text: &str) -> impl Iterator<Item = char> + '_ {
+    text.chars().flat_map(|character| {
+        let (repeat, character) = match character {
+            '\t' => (4, ' '),
+            c if c.is_control() => (0, c),
+            c => (1, c),
+        };
+        std::iter::repeat_n(character, repeat)
+    })
 }
 
 /// `text` cut to `width` columns, an ellipsis at its end when cut.

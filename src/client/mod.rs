@@ -765,10 +765,11 @@ async fn run_client_loop(
                 generation,
                 set_key,
                 path,
+                uncommitted,
                 diff,
             } => {
                 if let Some(shell) = state.shell.as_mut() {
-                    if shell.receive_changes_diff(generation, &set_key, &path, *diff) {
+                    if shell.receive_changes_diff(generation, &set_key, &path, uncommitted, *diff) {
                         if let Some(frame) =
                             shell.compose(state.reported_size.0, state.reported_size.1)
                         {

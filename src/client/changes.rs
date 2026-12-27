@@ -1,9 +1,11 @@
 //! hall: the Changes view's git side, a read-only pull request view of the work in this hall.
 //!
 //! Two kinds of change set: an errand's branch not yet landed, diffed from where it forked off its
-//! base (`git diff <base>...<branch>`, as a pull request shows it), and the uncommitted edits in a
-//! repository a pane of this hall stands in (`git status`, `git diff HEAD`, untracked files shown
-//! as added). Every git command here only reads: diff, status, rev-parse and rev-list, with
+//! base (`git diff <base>...<branch>`, as a pull request shows it), with its copy's uncommitted
+//! edits under them, and the uncommitted edits in a repository a pane of this hall stands in
+//! (`git status`, `git diff HEAD`, untracked files shown as added; an untracked symlink as the
+//! path it holds, never followed). Every git command here only reads: diff, status, rev-parse
+//! and rev-list, with
 //! optional locks off so not even the index's stat cache is written back, and nothing is fetched.
 //! The scan and each file's diff run on a thread of their own and come back to the client loop as
 //! events, so the view never waits on git to draw.
@@ -51,6 +53,9 @@ pub(crate) struct ErrandSource {
     pub(crate) repo: PathBuf,
     pub(crate) branch: String,
     pub(crate) base: String,
+    /// The errand's worktree, whose uncommitted edits show under its commits; none when the
+    /// listing names none.
+    pub(crate) copy: Option<PathBuf>,
 }
 
 /// Where a set's diff comes from.
@@ -94,9 +99,23 @@ pub(crate) struct ChangeSet {
     /// The hand's state for an errand's set, none for a folder's.
     pub(crate) state: Option<String>,
     pub(crate) source: ChangeSource,
+    /// An errand's copy, where its uncommitted files are diffed; none for a folder's set.
+    pub(crate) copy: Option<ChangeSource>,
+    /// Sorted by path; an errand's uncommitted files after its committed ones.
     pub(crate) files: Vec<ChangedFile>,
     /// How many changed files the set has beyond those listed.
     pub(crate) more_files: usize,
+}
+
+impl ChangeSet {
+    /// Where a file of this set is diffed: an uncommitted one in the errand's copy.
+    pub(crate) fn source_of(&self, file: &ChangedFile) -> Option<&ChangeSource> {
+        if file.uncommitted {
+            self.copy.as_ref()
+        } else {
+            Some(&self.source)
+        }
+    }
 }
 
 /// One changed file of a set.
@@ -112,6 +131,48 @@ pub(crate) struct ChangedFile {
     pub(crate) removed: Option<usize>,
     /// An untracked file, read from disk rather than diffed by git.
     pub(crate) untracked: bool,
+    /// An errand set's file from its copy's uncommitted edits, not from its commits.
+    pub(crate) uncommitted: bool,
+    /// An untracked entry that is no file or symlink: a repository, a directory, a FIFO and
+    /// the like, listed but not read.
+    pub(crate) special: Option<Special>,
+}
+
+/// What an untracked entry that is no file or symlink is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Special {
+    Repository,
+    Directory,
+    Fifo,
+    Socket,
+    Device,
+    Other,
+}
+
+impl Special {
+    /// The word the files column shows in place of its line counts.
+    pub(crate) fn short(self) -> &'static str {
+        match self {
+            Self::Repository => "repo",
+            Self::Directory => "dir",
+            Self::Fifo => "fifo",
+            Self::Socket => "socket",
+            Self::Device => "device",
+            Self::Other => "special",
+        }
+    }
+
+    /// The note the diff column shows in place of a diff.
+    pub(crate) fn describe(self) -> &'static str {
+        match self {
+            Self::Repository => "untracked repository, not shown",
+            Self::Directory => "untracked directory, not shown",
+            Self::Fifo => "untracked FIFO, not read",
+            Self::Socket => "untracked socket, not read",
+            Self::Device => "untracked device, not read",
+            Self::Other => "untracked special file, not read",
+        }
+    }
 }
 
 /// What kind of line a diff line is.
@@ -142,6 +203,8 @@ pub(crate) struct FileDiff {
     pub(crate) truncated: bool,
     /// Why the diff could not be read.
     pub(crate) error: Option<String>,
+    /// A plain word in place of a diff, for an entry that has none to read.
+    pub(crate) note: Option<String>,
 }
 
 /// A request for one file's diff.
@@ -176,6 +239,7 @@ pub(crate) fn spawn_diff(
             generation: request.generation,
             set_key: request.set_key,
             path: request.file.path,
+            uncommitted: request.file.uncommitted,
             diff: Box::new(diff),
         });
     });
@@ -213,9 +277,61 @@ pub(crate) fn scan(request: &ChangesScanRequest) -> Vec<ChangeSet> {
     sets
 }
 
+/// An errand's set: its branch's commits since it forked off its base, then its copy's
+/// uncommitted edits, each part sorted by path. A set with neither is none.
 fn errand_set(errand: &ErrandSource) -> Option<ChangeSet> {
     let repo = &errand.repo;
-    // Both ends must name a commit; a branch dropped since the listing was read has none.
+    let source = ChangeSource::Branch {
+        repo: repo.clone(),
+        base: errand.base.clone(),
+        branch: errand.branch.clone(),
+    };
+    let (commits, mut files) = branch_files(errand, &source).unwrap_or_default();
+    // A copy that is gone, or no repository, leaves the commits alone.
+    let copy = errand
+        .copy
+        .as_deref()
+        .and_then(crate::workspace::git_status_cache_key)
+        .and_then(|root| worktree_files(&root));
+    let copy_source = copy.as_ref().map(|(source, _)| source.clone());
+    for mut file in copy.map(|(_, files)| files).unwrap_or_default() {
+        file.uncommitted = true;
+        files.push(file);
+    }
+    let more_files = files.len().saturating_sub(MAX_FILES);
+    files.truncate(MAX_FILES);
+    if files.is_empty() {
+        return None;
+    }
+    if let Some(copy) = &copy_source {
+        fill_untracked_counts(copy, &mut files);
+    }
+    let holding = dir_name(repo);
+    let label = if commits == 0 {
+        format!("{holding}: {}, uncommitted", errand.id)
+    } else {
+        format!(
+            "{holding}: {}, {commits} commit{}",
+            errand.id,
+            if commits == 1 { "" } else { "s" }
+        )
+    };
+    Some(ChangeSet {
+        key: format!("errand:{}", errand.id),
+        group: errand.group.clone(),
+        label,
+        state: Some(errand.state.clone()),
+        source,
+        copy: copy_source,
+        files,
+        more_files,
+    })
+}
+
+/// How many commits a branch holds that its base does not, and the files they change; none
+/// when either end names no commit (a branch dropped since the listing was read).
+fn branch_files(errand: &ErrandSource, source: &ChangeSource) -> Option<(usize, Vec<ChangedFile>)> {
+    let repo = &errand.repo;
     for name in [&errand.branch, &errand.base] {
         git(
             repo,
@@ -242,32 +358,34 @@ fn errand_set(errand: &ErrandSource) -> Option<ChangeSet> {
         // Landed: every commit is already on the base.
         return None;
     }
-    let source = ChangeSource::Branch {
-        repo: repo.clone(),
-        base: errand.base.clone(),
-        branch: errand.branch.clone(),
-    };
-    let (files, more_files) = tracked_files(&source).ok()?;
+    let files = tracked_files(source).ok()?;
     if files.is_empty() {
         return None;
     }
-    let holding = dir_name(repo);
+    Some((commits, files))
+}
+
+fn folder_set(root: &Path) -> Option<ChangeSet> {
+    let (source, mut files) = worktree_files(root)?;
+    let more_files = files.len().saturating_sub(MAX_FILES);
+    files.truncate(MAX_FILES);
+    fill_untracked_counts(&source, &mut files);
     Some(ChangeSet {
-        key: format!("errand:{}", errand.id),
-        group: errand.group.clone(),
-        label: format!(
-            "{holding}: {}, {commits} commit{}",
-            errand.id,
-            if commits == 1 { "" } else { "s" }
-        ),
-        state: Some(errand.state.clone()),
+        key: format!("folder:{}", root.display()),
+        group: None,
+        label: format!("{}: uncommitted", dir_name(root)),
+        state: None,
         source,
+        copy: None,
         files,
         more_files,
     })
 }
 
-fn folder_set(root: &Path) -> Option<ChangeSet> {
+/// A working tree's uncommitted edits against its HEAD, untracked files among them, sorted by
+/// path; none when it has none. Untracked files' line counts are left to
+/// `fill_untracked_counts`, so only those listed are read.
+fn worktree_files(root: &Path) -> Option<(ChangeSource, Vec<ChangedFile>)> {
     let porcelain = git_capped(
         root,
         &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
@@ -288,38 +406,60 @@ fn folder_set(root: &Path) -> Option<ChangeSet> {
         root: root.to_path_buf(),
         head,
     };
-    let (mut files, mut more_files) = tracked_files(&source).unwrap_or_default();
-    for entry in entries.iter().filter(|entry| entry.untracked()) {
-        if files.len() >= MAX_FILES {
-            more_files += 1;
-            continue;
-        }
-        let (added, binary) = untracked_line_count(&root.join(&entry.path));
-        files.push(ChangedFile {
-            path: entry.path.clone(),
-            old_path: None,
-            status: 'A',
-            added: (!binary).then_some(added),
-            removed: (!binary).then_some(0),
-            untracked: true,
-        });
-    }
+    let mut files = tracked_files(&source).unwrap_or_default();
+    files.extend(
+        entries
+            .iter()
+            .filter(|entry| entry.untracked())
+            .map(|entry| ChangedFile {
+                path: entry.path.clone(),
+                old_path: None,
+                status: 'A',
+                added: None,
+                removed: None,
+                untracked: true,
+                uncommitted: false,
+                special: None,
+            }),
+    );
     if files.is_empty() {
         return None;
     }
-    Some(ChangeSet {
-        key: format!("folder:{}", root.display()),
-        group: None,
-        label: format!("{}: uncommitted", dir_name(root)),
-        state: None,
-        source,
-        files,
-        more_files,
-    })
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    Some((source, files))
+}
+
+/// Reads the line counts of the untracked files listed, each in the working tree of `source`
+/// (an errand's copy: its commits have no untracked file).
+fn fill_untracked_counts(source: &ChangeSource, files: &mut [ChangedFile]) {
+    let ChangeSource::Worktree { root, .. } = source else {
+        return;
+    };
+    for file in files.iter_mut().filter(|file| file.untracked) {
+        match read_untracked(&root.join(&file.path), MAX_UNTRACKED_BYTES) {
+            Untracked::Bytes(bytes, _) if looks_binary(&bytes) => {}
+            Untracked::Bytes(bytes, _) => {
+                let newlines = bytes.iter().filter(|&&byte| byte == b'\n').count();
+                let unterminated = usize::from(bytes.last().is_some_and(|&byte| byte != b'\n'));
+                file.added = Some(newlines + unterminated);
+                file.removed = Some(0);
+            }
+            Untracked::Link(_) => {
+                file.added = Some(1);
+                file.removed = Some(0);
+            }
+            Untracked::Special(special) => file.special = Some(special),
+            // Its diff says why.
+            Untracked::Error(_) => {
+                file.added = Some(0);
+                file.removed = Some(0);
+            }
+        }
+    }
 }
 
 /// The files git's diff names for a set, with their status and line counts, sorted by path.
-fn tracked_files(source: &ChangeSource) -> Result<(Vec<ChangedFile>, usize), String> {
+fn tracked_files(source: &ChangeSource) -> Result<Vec<ChangedFile>, String> {
     let range = source.range();
     let dir = source.dir();
     let numstat = git_capped(
@@ -349,13 +489,13 @@ fn tracked_files(source: &ChangeSource) -> Result<(Vec<ChangedFile>, usize), Str
                 added,
                 removed,
                 untracked: false,
+                uncommitted: false,
+                special: None,
             }
         })
         .collect();
     files.sort_by(|a, b| a.path.cmp(&b.path));
-    let more = files.len().saturating_sub(MAX_FILES);
-    files.truncate(MAX_FILES);
-    Ok((files, more))
+    Ok(files)
 }
 
 /// Reads one file's diff: git's for a tracked file, the file itself for an untracked one.
@@ -385,19 +525,139 @@ pub(crate) fn load_diff(request: &ChangesDiffRequest) -> FileDiff {
     }
 }
 
-/// An untracked file's body as an all-added diff, or binary when it holds a NUL byte.
-fn untracked_diff(path: &Path) -> FileDiff {
-    let mut bytes = Vec::new();
-    let read = std::fs::File::open(path)
-        .and_then(|file| file.take(MAX_UNTRACKED_BYTES + 1).read_to_end(&mut bytes));
-    if let Err(error) = read {
-        return FileDiff {
-            error: Some(format!("cannot read {}: {error}", path.display())),
-            ..FileDiff::default()
+/// What an untracked entry holds, read without following a symlink.
+enum Untracked {
+    /// A regular file's first bytes, up to the cap asked for; true when it has more.
+    Bytes(Vec<u8>, bool),
+    /// A symlink: the path it holds, which is what git stores for it.
+    Link(String),
+    Special(Special),
+    Error(String),
+}
+
+/// Reads an untracked entry. A symlink is never followed, so one pointing at a FIFO or a
+/// device cannot block the read; only a regular file is opened, and on unix opened so that it
+/// cannot block either, should it be swapped for something else in between.
+fn read_untracked(path: &Path, cap: u64) -> Untracked {
+    let error = |error: std::io::Error| {
+        Untracked::Error(format!("cannot read {}: {error}", path.display()))
+    };
+    let kind = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta.file_type(),
+        Err(err) => return error(err),
+    };
+    if kind.is_symlink() {
+        return match std::fs::read_link(path) {
+            Ok(target) => Untracked::Link(target.to_string_lossy().into_owned()),
+            Err(err) => error(err),
         };
     }
-    let truncated = bytes.len() as u64 > MAX_UNTRACKED_BYTES;
-    bytes.truncate(MAX_UNTRACKED_BYTES as usize);
+    if kind.is_dir() {
+        // A nested repository is listed by its folder (`?? nested/`).
+        return Untracked::Special(if std::fs::symlink_metadata(path.join(".git")).is_ok() {
+            Special::Repository
+        } else {
+            Special::Directory
+        });
+    }
+    if !kind.is_file() {
+        return Untracked::Special(special_kind(&kind));
+    }
+    let file = match open_regular(path) {
+        Ok(file) => file,
+        Err(err) => return error(err),
+    };
+    match file.metadata() {
+        Ok(meta) if meta.is_file() => {}
+        Ok(meta) => return Untracked::Special(special_kind(&meta.file_type())),
+        Err(err) => return error(err),
+    }
+    let mut bytes = Vec::new();
+    if let Err(err) = file.take(cap + 1).read_to_end(&mut bytes) {
+        return error(err);
+    }
+    let more = bytes.len() as u64 > cap;
+    bytes.truncate(cap as usize);
+    Untracked::Bytes(bytes, more)
+}
+
+#[cfg(unix)]
+fn open_regular(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+}
+
+#[cfg(not(unix))]
+fn open_regular(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::File::open(path)
+}
+
+#[cfg(unix)]
+fn special_kind(kind: &std::fs::FileType) -> Special {
+    use std::os::unix::fs::FileTypeExt;
+    if kind.is_fifo() {
+        Special::Fifo
+    } else if kind.is_socket() {
+        Special::Socket
+    } else if kind.is_block_device() || kind.is_char_device() {
+        Special::Device
+    } else {
+        Special::Other
+    }
+}
+
+#[cfg(not(unix))]
+fn special_kind(_kind: &std::fs::FileType) -> Special {
+    Special::Other
+}
+
+/// An untracked entry as a diff: a file's body all added, or binary when it holds a NUL byte;
+/// a symlink as git shows it, one line holding its target with no newline after it; anything
+/// else a plain note.
+fn untracked_diff(path: &Path) -> FileDiff {
+    let (bytes, truncated) = match read_untracked(path, MAX_UNTRACKED_BYTES) {
+        Untracked::Bytes(bytes, more) => (bytes, more),
+        Untracked::Link(target) => {
+            return FileDiff {
+                lines: vec![
+                    DiffLine {
+                        kind: DiffLineKind::Hunk,
+                        old: None,
+                        new: None,
+                        text: "@@ -0,0 +1 @@".into(),
+                    },
+                    DiffLine {
+                        kind: DiffLineKind::Added,
+                        old: None,
+                        new: Some(1),
+                        text: target,
+                    },
+                    DiffLine {
+                        kind: DiffLineKind::Note,
+                        old: None,
+                        new: None,
+                        text: "\\ No newline at end of file".into(),
+                    },
+                ],
+                ..FileDiff::default()
+            };
+        }
+        Untracked::Special(special) => {
+            return FileDiff {
+                note: Some(special.describe().to_owned()),
+                ..FileDiff::default()
+            };
+        }
+        Untracked::Error(error) => {
+            return FileDiff {
+                error: Some(error),
+                ..FileDiff::default()
+            };
+        }
+    };
     if looks_binary(&bytes) {
         return FileDiff {
             binary: true,
@@ -435,23 +695,6 @@ fn untracked_diff(path: &Path) -> FileDiff {
         truncated,
         ..FileDiff::default()
     }
-}
-
-/// An untracked file's line count, and whether it is binary, read from its first megabyte.
-fn untracked_line_count(path: &Path) -> (usize, bool) {
-    let mut bytes = Vec::new();
-    if std::fs::File::open(path)
-        .and_then(|file| file.take(MAX_UNTRACKED_BYTES).read_to_end(&mut bytes))
-        .is_err()
-    {
-        return (0, false);
-    }
-    if looks_binary(&bytes) {
-        return (0, true);
-    }
-    let newlines = bytes.iter().filter(|&&byte| byte == b'\n').count();
-    let unterminated = usize::from(bytes.last().is_some_and(|&byte| byte != b'\n'));
-    (newlines + unterminated, false)
 }
 
 /// Git's own test: a NUL byte in the first 8000 bytes.
@@ -983,6 +1226,7 @@ mod tests {
             repo: repo.to_path_buf(),
             branch: branch.into(),
             base: "main".into(),
+            copy: None,
         }
     }
 
@@ -1183,5 +1427,255 @@ mod tests {
         assert_eq!(sets.len(), 1);
         assert_eq!(sets[0].files[0].path, "a.txt");
         assert_eq!(sets[0].files[0].status, 'A');
+    }
+
+    fn diff_of(set: &ChangeSet, file: &ChangedFile) -> FileDiff {
+        load_diff(&ChangesDiffRequest {
+            generation: 1,
+            set_key: set.key.clone(),
+            source: set.source_of(file).expect("a source").clone(),
+            file: file.clone(),
+        })
+    }
+
+    /// `repo` with an errand worktree `copy` on `branch`.
+    fn errand_copy(base: &Path, repo: &Path, branch: &str) -> PathBuf {
+        let copy = base.join("copy");
+        run(
+            repo,
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                "-b",
+                branch,
+                copy.to_str().unwrap(),
+            ],
+        );
+        copy
+    }
+
+    #[test]
+    fn an_errand_set_shows_its_copy_s_uncommitted_edits_under_its_commits() {
+        let base = fixture("copy-edits");
+        let repo = repo(&base.0);
+        let copy = errand_copy(&base.0, &repo, "feat/x");
+        write(&copy, "src/lib.rs", b"one\nTWO\nthree\n");
+        run(&copy, &["commit", "--quiet", "-am", "work"]);
+        // Not committed yet: the same file again, a tracked edit and an untracked file.
+        write(&copy, "src/lib.rs", b"one\nTWO\nthree\nfour\n");
+        write(&copy, "gone.txt", b"bye\nagain\n");
+        write(&copy, "draft.md", b"a\nb\n");
+        let mut source = errand(&repo, "feat/x");
+        source.copy = Some(copy.clone());
+        let sets = scan(&ChangesScanRequest {
+            generation: 1,
+            errands: vec![source.clone()],
+            folders: vec![copy.clone()],
+            exclude: vec![copy.clone()],
+        });
+        assert_eq!(
+            sets.len(),
+            1,
+            "the copy is no folder set of its own: {sets:?}"
+        );
+        let set = &sets[0];
+        assert_eq!(set.label, "holding: ansel-fix, 1 commit");
+        let listed: Vec<_> = set
+            .files
+            .iter()
+            .map(|f| (f.path.as_str(), f.uncommitted, f.status, f.added, f.removed))
+            .collect();
+        assert_eq!(
+            listed,
+            vec![
+                ("src/lib.rs", false, 'M', Some(1), Some(1)),
+                ("draft.md", true, 'A', Some(2), Some(0)),
+                ("gone.txt", true, 'M', Some(1), Some(0)),
+                ("src/lib.rs", true, 'M', Some(1), Some(0)),
+            ]
+        );
+        assert!(set.files[1].untracked);
+        // The commits still diff base...branch; the uncommitted edit diffs in the copy.
+        let committed = diff_of(set, &set.files[0]);
+        let added: Vec<_> = committed
+            .lines
+            .iter()
+            .filter(|l| l.kind == DiffLineKind::Added)
+            .map(|l| l.text.as_str())
+            .collect();
+        assert_eq!(added, vec!["TWO"]);
+        let uncommitted = diff_of(set, &set.files[3]);
+        let added: Vec<_> = uncommitted
+            .lines
+            .iter()
+            .filter(|l| l.kind == DiffLineKind::Added)
+            .map(|l| (l.new, l.text.as_str()))
+            .collect();
+        assert_eq!(added, vec![(Some(4), "four")]);
+        assert_eq!(diff_of(set, &set.files[1]).lines.len(), 3);
+
+        // With no copy, or one that is gone, only the commits show.
+        source.copy = Some(base.0.join("no-such-copy"));
+        let sets = scan(&ChangesScanRequest {
+            errands: vec![source.clone()],
+            ..ChangesScanRequest::default()
+        });
+        assert_eq!(sets[0].files.len(), 1, "{:?}", sets[0].files);
+        assert_eq!(sets[0].copy, None);
+        source.copy = None;
+        let sets = scan(&ChangesScanRequest {
+            errands: vec![source],
+            ..ChangesScanRequest::default()
+        });
+        assert_eq!(sets[0].files.len(), 1);
+    }
+
+    #[test]
+    fn an_errand_with_no_commit_but_a_dirty_copy_is_a_set() {
+        let base = fixture("copy-only");
+        let repo = repo(&base.0);
+        let copy = errand_copy(&base.0, &repo, "feat/fresh");
+        let mut source = errand(&repo, "feat/fresh");
+        source.copy = Some(copy.clone());
+        let request = ChangesScanRequest {
+            errands: vec![source],
+            ..ChangesScanRequest::default()
+        };
+        assert!(
+            scan(&request).is_empty(),
+            "a clean copy and no commit: no set"
+        );
+        write(&copy, "src/lib.rs", b"one\n");
+        let sets = scan(&request);
+        assert_eq!(sets.len(), 1);
+        assert_eq!(sets[0].label, "holding: ansel-fix, uncommitted");
+        assert_eq!(sets[0].files.len(), 1);
+        assert!(sets[0].files[0].uncommitted);
+        assert_eq!(sets[0].files[0].removed, Some(2));
+    }
+
+    #[test]
+    fn a_folder_set_lists_untracked_files_in_path_order() {
+        let base = fixture("order");
+        let repo = repo(&base.0);
+        write(&repo, "src/lib.rs", b"one\n");
+        run(&repo, &["mv", "old_name.txt", "renamed.txt"]);
+        write(&repo, "blob.dat", b"\0x");
+        write(&repo, "notes/todo.md", b"x\n");
+        write(&repo, "zz.txt", b"x\n");
+        let sets = scan(&ChangesScanRequest {
+            folders: vec![repo.clone()],
+            ..ChangesScanRequest::default()
+        });
+        let paths: Vec<_> = sets[0].files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            vec![
+                "blob.dat",
+                "notes/todo.md",
+                "renamed.txt",
+                "src/lib.rs",
+                "zz.txt"
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_untracked_symlink_is_its_target_path_and_is_never_followed() {
+        let base = fixture("links");
+        let repo = repo(&base.0);
+        write(&repo, "deep/dir/f.txt", b"one\ntwo\n");
+        std::os::unix::fs::symlink("deep/dir/f.txt", repo.join("link.txt")).unwrap();
+        // A FIFO with no writer outside the repository, and a link to it: opening either would
+        // block for good.
+        let fifo = base.0.join("pipe");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        std::os::unix::fs::symlink(&fifo, repo.join("pipe-link")).unwrap();
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let folder = repo.clone();
+        std::thread::spawn(move || {
+            let sets = scan(&ChangesScanRequest {
+                folders: vec![folder],
+                ..ChangesScanRequest::default()
+            });
+            let diffs: Vec<_> = sets[0]
+                .files
+                .iter()
+                .map(|file| (file.path.clone(), diff_of(&sets[0], file)))
+                .collect();
+            let _ = tx.send((sets, diffs));
+        });
+        let (sets, diffs) = rx
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .expect("the scan and every diff finish: no FIFO is opened");
+        let set = &sets[0];
+        let link = file(set, "link.txt");
+        assert_eq!(
+            (link.added, link.removed, link.special),
+            (Some(1), Some(0), None)
+        );
+        let diff = |path: &str| &diffs.iter().find(|(p, _)| p == path).unwrap().1;
+        let lines: Vec<_> = diff("link.txt")
+            .lines
+            .iter()
+            .map(|l| (l.kind, l.new, l.text.as_str()))
+            .collect();
+        assert_eq!(
+            lines,
+            vec![
+                (DiffLineKind::Hunk, None, "@@ -0,0 +1 @@"),
+                (DiffLineKind::Added, Some(1), "deep/dir/f.txt"),
+                (DiffLineKind::Note, None, "\\ No newline at end of file"),
+            ]
+        );
+        let pipe_link = file(set, "pipe-link");
+        assert_eq!(pipe_link.added, Some(1));
+        assert_eq!(
+            diff("pipe-link").lines[1].text,
+            fifo.to_string_lossy(),
+            "the link's own path, not the FIFO's content"
+        );
+        // Git lists no FIFO itself, but one met is named, not opened.
+        let fifo_diff = untracked_diff(&fifo);
+        assert_eq!(fifo_diff.note.as_deref(), Some("untracked FIFO, not read"));
+        assert!(fifo_diff.error.is_none());
+    }
+
+    #[test]
+    fn an_untracked_nested_repository_is_listed_with_a_plain_note() {
+        let base = fixture("nested");
+        let repo = repo(&base.0);
+        let nested = repo.join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        run(&nested, &["init", "--quiet"]);
+        write(&nested, "inside.txt", b"x\n");
+        let sets = scan(&ChangesScanRequest {
+            folders: vec![repo.clone()],
+            ..ChangesScanRequest::default()
+        });
+        let set = &sets[0];
+        let entry = file(set, "nested/");
+        assert_eq!(entry.special, Some(Special::Repository));
+        assert_eq!(entry.special.map(Special::short), Some("repo"));
+        let diff = diff_of(set, entry);
+        assert_eq!(diff.error, None);
+        assert_eq!(
+            diff.note.as_deref(),
+            Some("untracked repository, not shown")
+        );
+        // A folder that is no repository reads as a directory.
+        let plain = base.0.join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        assert!(matches!(
+            read_untracked(&plain, MAX_UNTRACKED_BYTES),
+            Untracked::Special(Special::Directory)
+        ));
     }
 }

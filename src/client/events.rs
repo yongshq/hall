@@ -32,6 +32,8 @@ pub(super) enum ClientLoopEvent {
         generation: u64,
         set_key: String,
         path: String,
+        /// The file is one of an errand's copy's uncommitted edits.
+        uncommitted: bool,
         diff: Box<changes::FileDiff>,
     },
     ActivateEndpoint {

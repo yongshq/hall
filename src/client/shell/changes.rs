@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::*;
 use crate::client::changes::{
-    ChangeSet, ChangesDiffRequest, ChangesScanRequest, ErrandSource, FileDiff,
+    ChangeSet, ChangedFile, ChangesDiffRequest, ChangesScanRequest, ErrandSource, FileDiff,
 };
 use crate::client::reeve_listing::{HandState, ReeveListing};
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
@@ -52,8 +52,8 @@ pub(crate) struct ClientChangesOverlay {
     pub(crate) selected_file: usize,
     pub(crate) focus: ChangesFocus,
     pub(crate) diff_scroll: usize,
-    /// Diffs read so far, by set key and path.
-    pub(crate) diffs: HashMap<(String, String), FileDiff>,
+    /// Diffs read so far, by set key, path and whether the file is a copy's uncommitted edit.
+    pub(crate) diffs: HashMap<(String, String, bool), FileDiff>,
     /// A word on what the view could not look at.
     pub(crate) note: Option<String>,
 }
@@ -69,25 +69,28 @@ impl ClientChangesOverlay {
     /// The selected file's diff, once read.
     pub(crate) fn selected_diff(&self) -> Option<&FileDiff> {
         let (set, file) = self.selected()?;
-        self.diffs.get(&(set.key.clone(), file?.path.clone()))
+        self.diffs.get(&diff_key(set, file?))
     }
 
     fn diff_request(&self) -> Option<ChangesDiffRequest> {
         let (set, file) = self.selected()?;
         let file = file?;
-        if self
-            .diffs
-            .contains_key(&(set.key.clone(), file.path.clone()))
-        {
+        if self.diffs.contains_key(&diff_key(set, file)) {
             return None;
         }
         Some(ChangesDiffRequest {
             generation: self.generation,
             set_key: set.key.clone(),
-            source: set.source.clone(),
+            source: set.source_of(file)?.clone(),
             file: file.clone(),
         })
     }
+}
+
+/// A file's diff is kept by its set, its path and whether it is an uncommitted edit, since an
+/// errand's set can list one path twice: in its commits and in its copy.
+fn diff_key(set: &ChangeSet, file: &ChangedFile) -> (String, String, bool) {
+    (set.key.clone(), file.path.clone(), file.uncommitted)
 }
 
 /// Every scan gets a generation of its own, so a late result of an earlier one is not shown.
@@ -108,7 +111,8 @@ fn hand_state_word(state: HandState) -> &'static str {
 /// What a scan looks at: each errand of this hall session the listing gives unlanded work for,
 /// ordered by its reeve as the listing orders reeves (errands no reeve owns last), and every
 /// working directory a pane has (`cwds`, each pane's foreground process's and its own), leaving
-/// out the errands' own worktrees. The note says when the listing gives no work at all (an older
+/// out the errands' own worktrees, whose uncommitted edits show in their errand's set instead; a
+/// landed errand shows only for what its worktree has not committed. The note says when the listing gives no work at all (an older
 /// reeve), so only folders show.
 pub(crate) fn changes_scan_request(
     listing: Option<&ReeveListing>,
@@ -151,7 +155,10 @@ pub(crate) fn changes_scan_request(
             let (Some(branch), Some(base)) = (work.branch.as_ref(), work.base.as_ref()) else {
                 continue;
             };
-            if work.landed {
+            let copy = work.copy.as_deref().map(PathBuf::from);
+            // A landed branch has no commits to show, but its copy may hold edits not committed
+            // yet (a branch with no commit of its own is landed too).
+            if work.landed && copy.is_none() {
                 continue;
             }
             sources.push((
@@ -163,6 +170,7 @@ pub(crate) fn changes_scan_request(
                     repo: PathBuf::from(&work.repo),
                     branch: branch.clone(),
                     base: base.clone(),
+                    copy,
                 },
             ));
         }
@@ -339,20 +347,23 @@ impl ClientShellState {
         if changes.generation != generation {
             return (false, None);
         }
-        let previous = changes
-            .selected()
-            .map(|(set, file)| (set.key.clone(), file.map(|file| file.path.clone())));
+        let previous = changes.selected().map(|(set, file)| {
+            (
+                set.key.clone(),
+                file.map(|file| (file.path.clone(), file.uncommitted)),
+            )
+        });
         changes.sets = sets;
         changes.loading = false;
         let (set_index, file_index) = previous
             .and_then(|(key, path)| {
                 let set_index = changes.sets.iter().position(|set| set.key == key)?;
                 let file_index = path
-                    .and_then(|path| {
+                    .and_then(|(path, uncommitted)| {
                         changes.sets[set_index]
                             .files
                             .iter()
-                            .position(|file| file.path == path)
+                            .position(|file| file.path == path && file.uncommitted == uncommitted)
                     })
                     .unwrap_or(0);
                 Some((set_index, file_index))
@@ -372,6 +383,7 @@ impl ClientShellState {
         generation: u64,
         set_key: &str,
         path: &str,
+        uncommitted: bool,
         diff: FileDiff,
     ) -> bool {
         let Some(changes) = self.changes_overlay_mut() else {
@@ -382,10 +394,11 @@ impl ClientShellState {
         }
         changes
             .diffs
-            .insert((set_key.to_owned(), path.to_owned()), diff);
-        changes
-            .selected()
-            .is_some_and(|(set, file)| set.key == set_key && file.is_some_and(|f| f.path == path))
+            .insert((set_key.to_owned(), path.to_owned(), uncommitted), diff);
+        changes.selected().is_some_and(|(set, file)| {
+            set.key == set_key
+                && file.is_some_and(|f| f.path == path && f.uncommitted == uncommitted)
+        })
     }
 
     fn request_changes_diff(&mut self, outcome: &mut ClientShellInput) {

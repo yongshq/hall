@@ -136,6 +136,7 @@ fn set(key: &str, group: Option<&str>, label: &str, state: Option<&str>) -> Chan
             root: PathBuf::from("/r/hall"),
             head: "HEAD".into(),
         },
+        copy: None,
         files: vec![
             ChangedFile {
                 path: "src/lib.rs".into(),
@@ -144,6 +145,8 @@ fn set(key: &str, group: Option<&str>, label: &str, state: Option<&str>) -> Chan
                 added: Some(2),
                 removed: Some(1),
                 untracked: false,
+                uncommitted: false,
+                special: None,
             },
             ChangedFile {
                 path: "assets/logo.png".into(),
@@ -152,6 +155,8 @@ fn set(key: &str, group: Option<&str>, label: &str, state: Option<&str>) -> Chan
                 added: None,
                 removed: None,
                 untracked: false,
+                uncommitted: false,
+                special: None,
             },
         ],
         more_files: 0,
@@ -292,7 +297,13 @@ fn opened() -> ClientShellState {
     let (repaint, diff) = state.receive_changes_scan(generation, sets());
     assert!(repaint);
     assert_eq!(diff.expect("the first file's diff").file.path, "src/lib.rs");
-    assert!(state.receive_changes_diff(generation, "errand:ansel-fix", "src/lib.rs", lib_diff()));
+    assert!(state.receive_changes_diff(
+        generation,
+        "errand:ansel-fix",
+        "src/lib.rs",
+        false,
+        lib_diff()
+    ));
     state
 }
 
@@ -342,6 +353,7 @@ fn prefix_d_opens_the_view_and_the_keys_walk_sets_files_and_the_diff() {
         generation - 1,
         "errand:ansel-fix",
         "src/lib.rs",
+        false,
         lib_diff()
     ));
     assert!(changes_of(&state).diffs.is_empty());
@@ -436,6 +448,7 @@ fn the_view_draws_sets_by_reeve_files_with_counts_and_a_numbered_diff() {
         generation,
         "errand:ansel-fix",
         "assets/logo.png",
+        false,
         FileDiff {
             binary: true,
             ..FileDiff::default()
@@ -465,4 +478,310 @@ fn a_narrow_view_drops_to_a_list_and_the_diff_then_one_column() {
     let screen = rows(&state.compose(50, 20).expect("frame")).join("\n");
     assert!(screen.contains(" M src/lib.rs"), "{screen}");
     assert!(!screen.contains("let b = 3;"), "{screen}");
+}
+
+#[test]
+fn a_scan_passes_each_errand_s_copy_and_keeps_a_landed_one_that_has_a_copy() {
+    let mut listing = listing();
+    // A branch with no commit of its own is landed too; its copy may still hold edits.
+    for errand in &mut listing.errands {
+        if errand.id == "ansel-landed" {
+            if let Some(work) = errand.work.as_mut() {
+                work.copy = Some("/r/hall.worktrees/ansel-landed".into());
+            }
+        }
+    }
+    let (request, _) = changes_scan_request(Some(&listing), Some("hall-dev"), &[], 1);
+    let copies: Vec<_> = request
+        .errands
+        .iter()
+        .map(|errand| (errand.id.as_str(), errand.copy.clone()))
+        .collect();
+    assert_eq!(
+        copies,
+        vec![
+            (
+                "bertil-probe",
+                Some(PathBuf::from("/r/reeve.worktrees/probe"))
+            ),
+            (
+                "ansel-fix",
+                Some(PathBuf::from("/r/hall.worktrees/ansel-fix"))
+            ),
+            (
+                "ansel-landed",
+                Some(PathBuf::from("/r/hall.worktrees/ansel-landed"))
+            ),
+            ("loose", Some(PathBuf::from("/r/site.worktrees/loose"))),
+        ]
+    );
+}
+
+/// The Changes view opened on `sets`; returns it with its scan's generation.
+fn opened_with(sets: Vec<ChangeSet>) -> (ClientShellState, u64) {
+    let mut state = super::reeve_tree::reeve_state(super::reeve_tree::listing());
+    state.handle_input_bytes(b"\x02");
+    let open = state.handle_input_bytes(b"d");
+    let generation = answer_pane_list(&mut state, &open, &[]).generation;
+    state.receive_changes_scan(generation, sets);
+    (state, generation)
+}
+
+fn file_of(path: &str, uncommitted: bool) -> ChangedFile {
+    ChangedFile {
+        path: path.into(),
+        old_path: None,
+        status: 'M',
+        added: Some(1),
+        removed: Some(0),
+        untracked: false,
+        uncommitted,
+        special: None,
+    }
+}
+
+#[test]
+fn an_errand_s_uncommitted_edits_show_under_a_heading_and_diff_in_its_copy() {
+    let copy = ChangeSource::Worktree {
+        root: PathBuf::from("/r/hall.worktrees/ansel-fix"),
+        head: "HEAD".into(),
+    };
+    let mut errand = set(
+        "errand:ansel-fix",
+        Some("ansel"),
+        "hall: ansel-fix, 2 commits",
+        Some("working"),
+    );
+    errand.source = ChangeSource::Branch {
+        repo: PathBuf::from("/r/hall"),
+        base: "main".into(),
+        branch: "feat/fix".into(),
+    };
+    errand.copy = Some(copy.clone());
+    errand.files = vec![
+        file_of("src/lib.rs", false),
+        file_of("nested/", true),
+        file_of("src/lib.rs", true),
+    ];
+    errand.files[1].special = Some(crate::client::changes::Special::Repository);
+    errand.files[1].untracked = true;
+    let (mut state, generation) = opened_with(vec![errand]);
+
+    let screen = rows(&state.compose(140, 30).expect("frame")).join("\n");
+    let lines: Vec<&str> = screen.lines().collect();
+    let row_of = |needle: &str| {
+        lines
+            .iter()
+            .position(|line| line.contains(needle))
+            .unwrap_or_else(|| panic!("{needle:?} not in:\n{screen}"))
+    };
+    let heading = row_of("│ uncommitted");
+    assert!(row_of(" M src/lib.rs") < heading, "{screen}");
+    assert_eq!(row_of(" M nested/"), heading + 1, "{screen}");
+    assert!(lines[heading + 1].contains("repo"), "{screen}");
+
+    // The committed file diffs base...branch; the same path below the heading diffs the copy,
+    // and each keeps a diff of its own.
+    state.handle_input_bytes(b"\t");
+    let to_nested = state.handle_input_bytes(b"j");
+    assert_eq!(diff_paths(&to_nested), vec!["nested/".to_owned()]);
+    let to_copy = state.handle_input_bytes(b"j");
+    let request = to_copy
+        .actions
+        .iter()
+        .find_map(|action| match action {
+            ClientShellAction::ChangesDiff(request) => Some(request.clone()),
+            _ => None,
+        })
+        .expect("the uncommitted file's diff is asked for");
+    assert_eq!(request.source, copy);
+    assert!(request.file.uncommitted);
+    assert!(state.receive_changes_diff(
+        generation,
+        "errand:ansel-fix",
+        "src/lib.rs",
+        true,
+        lib_diff()
+    ));
+    assert!(!state.receive_changes_diff(
+        generation,
+        "errand:ansel-fix",
+        "src/lib.rs",
+        false,
+        FileDiff::default()
+    ));
+    assert_eq!(changes_of(&state).diffs.len(), 2);
+    let screen = rows(&state.compose(140, 30).expect("frame")).join("\n");
+    assert!(screen.contains("src/lib.rs · uncommitted"), "{screen}");
+    assert!(screen.contains("+let b = 3;"), "{screen}");
+
+    // An untracked repository reads as a plain note, not an error.
+    state.handle_input_bytes(b"k");
+    state.receive_changes_diff(
+        generation,
+        "errand:ansel-fix",
+        "nested/",
+        true,
+        FileDiff {
+            note: Some("untracked repository, not shown".into()),
+            ..FileDiff::default()
+        },
+    );
+    let frame = state.compose(140, 30).expect("frame");
+    let screen = rows(&frame).join("\n");
+    assert!(
+        screen.contains(" untracked repository, not shown"),
+        "{screen}"
+    );
+    assert!(!screen.contains("cannot read"), "{screen}");
+}
+
+/// A diff whose added lines are each far wider than the diff column.
+fn long_diff(lines: usize, truncated: bool) -> FileDiff {
+    let mut diff = FileDiff {
+        lines: vec![DiffLine {
+            kind: DiffLineKind::Hunk,
+            old: None,
+            new: None,
+            text: format!("@@ -0,0 +1,{lines} @@"),
+        }],
+        truncated,
+        ..FileDiff::default()
+    };
+    for index in 1..=lines {
+        diff.lines.push(DiffLine {
+            kind: DiffLineKind::Added,
+            old: None,
+            new: Some(index),
+            text: format!(
+                "line{index} starts {} and ends-{index}-END",
+                "and goes on ".repeat(14)
+            ),
+        });
+    }
+    diff
+}
+
+#[test]
+fn a_long_diff_line_wraps_onto_rows_with_a_blank_gutter_and_scrolls_by_rows() {
+    let (mut state, generation) = opened_with(sets());
+    state.receive_changes_diff(
+        generation,
+        "errand:ansel-fix",
+        "src/lib.rs",
+        false,
+        long_diff(1, false),
+    );
+    let frame = state.compose(140, 30).expect("frame");
+    let screen = rows(&frame);
+    let first = screen
+        .iter()
+        .position(|row| row.contains("+line1 starts"))
+        .unwrap_or_else(|| panic!("{}", screen.join("\n")));
+    let end = screen
+        .iter()
+        .position(|row| row.contains("ends-1-END"))
+        .unwrap_or_else(|| panic!("the line's end is drawn:\n{}", screen.join("\n")));
+    assert!(end > first, "{}", screen.join("\n"));
+    // Each row's diff column: a gutter of two numbers and a marker, seven columns, then the
+    // text. The rows' texts joined give the whole line back, nothing cut.
+    let column = |row: &String| -> Vec<char> {
+        row.rsplit('│')
+            .nth(1)
+            .expect("the diff column")
+            .chars()
+            .collect()
+    };
+    let first_row = column(&screen[first]);
+    assert_eq!(first_row[..7].iter().collect::<String>(), "    1 +");
+    let mut joined: String = first_row[7..].iter().collect();
+    for row in &screen[first + 1..=end] {
+        let row = column(row);
+        assert_eq!(
+            row[..7].iter().collect::<String>(),
+            "       ",
+            "a continuation's gutter is blank"
+        );
+        joined.extend(&row[7..]);
+    }
+    assert_eq!(joined.trim_end(), long_diff(1, false).lines[1].text);
+    let palette = &state.config.palette;
+    let width = frame.width as usize;
+    let end_row = &frame.cells[end * width..(end + 1) * width];
+    let e = end_row
+        .windows(3)
+        .position(|cells| cells.iter().map(|c| c.symbol.as_str()).collect::<String>() == "END")
+        .expect("END drawn");
+    assert_eq!(
+        end_row[e].fg,
+        crate::protocol::color_to_u32(palette.green),
+        "a continuation keeps the line's colour"
+    );
+
+    // G in the diff goes to its last row, counted in rows, not lines, and the cap's note
+    // still shows below it.
+    let (mut state, generation) = opened_with(sets());
+    state.receive_changes_diff(
+        generation,
+        "errand:ansel-fix",
+        "src/lib.rs",
+        false,
+        long_diff(30, true),
+    );
+    state.handle_input_bytes(b"\t");
+    state.handle_input_bytes(b"\t");
+    assert_eq!(changes_of(&state).focus, ChangesFocus::Diff);
+    state.compose(140, 30).expect("frame");
+    state.handle_input_bytes(b"G");
+    let screen = rows(&state.compose(140, 30).expect("frame")).join("\n");
+    assert!(screen.contains("ends-30-END"), "{screen}");
+    assert!(screen.contains("diff cut at 31 lines"), "{screen}");
+    assert!(!screen.contains("line1 starts"), "{screen}");
+    let scroll = changes_of(&state).diff_scroll;
+    assert!(
+        scroll > 31,
+        "scrolled {scroll} rows: more than the diff's 31 lines, since each wraps"
+    );
+}
+
+#[test]
+fn an_older_server_without_the_pane_list_scans_the_snapshot_s_folders() {
+    let mut state = super::reeve_tree::reeve_state(super::reeve_tree::listing());
+    let mut snapshot = super::reeve_tree::hall_dev_snapshot();
+    snapshot.panes[0].cwd = Some("/r/site".into());
+    snapshot.panes[1].foreground_cwd = Some("/r/hall".into());
+    snapshot.panes[1].cwd = Some("/r/hall.worktrees/x".into());
+    state.set_snapshot(Box::new(snapshot));
+    // The welcome's method list, as a server from before the Changes view sends it.
+    state.set_endpoint_methods(Some(vec!["pane.focus".into(), "worktree.list".into()]));
+    state.handle_input_bytes(b"\x02");
+    let open = state.handle_input_bytes(b"d");
+    assert!(
+        !open.actions.iter().any(|action| matches!(
+            action,
+            ClientShellAction::Endpoint { request, .. }
+                if matches!(request.method, crate::api::schema::Method::PaneList(_))
+        )),
+        "no pane.list to a server that does not take it"
+    );
+    let scan = scans(&open.actions);
+    assert_eq!(scan.len(), 1, "the snapshot serves at once");
+    assert_eq!(
+        scan[0].folders,
+        vec![
+            PathBuf::from("/r/site"),
+            PathBuf::from("/r/hall"),
+            PathBuf::from("/r/hall.worktrees/x"),
+        ]
+    );
+    assert!(changes_of(&state).loading);
+    // No word of a failed pane read: the listing's own note only (it names no work).
+    assert!(
+        changes_of(&state)
+            .note
+            .as_deref()
+            .is_none_or(|note| !note.contains("panes")),
+        "{:?}",
+        changes_of(&state).note
+    );
 }
