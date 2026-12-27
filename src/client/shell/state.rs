@@ -212,6 +212,8 @@ pub(super) struct ShellHitMap {
     pub(super) changes_list_height: usize,
     pub(super) changes_diff_height: usize,
     pub(super) changes_diff_max_scroll: usize,
+    /// The row the diff was drawn from, none when its column was not drawn.
+    pub(super) changes_diff_scroll: Option<usize>,
 }
 
 #[derive(Clone)]

@@ -15,6 +15,9 @@ pub(crate) struct ChangesRender {
     pub(crate) list_height: usize,
     pub(crate) diff_height: usize,
     pub(crate) diff_max_scroll: usize,
+    /// The row the diff was drawn from; none when its column was not drawn, so a hidden diff
+    /// keeps its place.
+    pub(crate) diff_scroll: Option<usize>,
 }
 
 /// Columns shown at an inner width: all three from 100 columns, a list and the diff from 56,
@@ -118,9 +121,10 @@ pub(super) fn render_changes_overlay(
             }
             ChangesFocus::Diff => {
                 render.diff = area;
-                let (height, max_scroll) = render_diff(b, area, o, focused, base, p);
+                let (height, max_scroll, scroll) = render_diff(b, area, o, focused, base, p);
                 render.diff_height = height;
                 render.diff_max_scroll = max_scroll;
+                render.diff_scroll = Some(scroll);
             }
         }
     }
@@ -459,7 +463,8 @@ fn render_files(
     }
 }
 
-/// Draws the selected file's diff; returns the rows its lines get and how far they scroll.
+/// Draws the selected file's diff; returns the rows its lines get, how far they scroll, and
+/// the row it was drawn from.
 fn render_diff(
     b: &mut Buffer,
     area: Rect,
@@ -467,7 +472,7 @@ fn render_diff(
     focused: bool,
     base: Style,
     p: &Palette,
-) -> (usize, usize) {
+) -> (usize, usize, usize) {
     let file = o.selected().and_then(|(_, file)| file);
     let title = match file {
         Some(file) => {
@@ -503,23 +508,23 @@ fn render_diff(
     };
     let Some(file) = file else {
         message(b, "no file selected", p.overlay0);
-        return (height, 0);
+        return (height, 0, 0);
     };
     let Some(diff) = o.selected_diff() else {
         message(b, "reading diff…", p.overlay0);
-        return (height, 0);
+        return (height, 0, 0);
     };
     if let Some(error) = diff.error.as_deref() {
         message(b, &format!("cannot read the diff: {error}"), p.red);
-        return (height, 0);
+        return (height, 0, 0);
     }
     if diff.binary {
         message(b, "binary, not shown", p.overlay1);
-        return (height, 0);
+        return (height, 0, 0);
     }
     if let Some(note) = diff.note.as_deref() {
         message(b, note, p.overlay1);
-        return (height, 0);
+        return (height, 0, 0);
     }
     if diff.lines.is_empty() {
         let text = if file.old_path.is_some() {
@@ -528,7 +533,7 @@ fn render_diff(
             "no content change (mode or type only)"
         };
         message(b, text, p.overlay1);
-        return (height, 0);
+        return (height, 0, 0);
     }
     let width = body.width as usize;
     let key = o
@@ -536,23 +541,29 @@ fn render_diff(
         .map(|(set, _)| diff_key(set, file))
         .unwrap_or_default();
     let mut cached = o.diff_layout.borrow_mut();
-    if !cached
-        .as_ref()
-        .is_some_and(|layout| layout.fits(&key, diff, width))
-    {
-        *cached = None;
-    }
-    let layout = cached.get_or_insert_with(|| DiffLayout::new(key, diff, width));
+    let mut scroll = o.diff_scroll;
+    let layout = match cached.take() {
+        Some(layout) if layout.fits(&key, diff, width) => cached.insert(layout),
+        old => {
+            let layout = DiffLayout::new(key, diff, width);
+            // The same diff laid out at a new width: the text that was at the top stays there.
+            if let Some(old) = old.filter(|old| old.key == layout.key && old.lines == layout.lines)
+            {
+                scroll = old.same_place(scroll, &layout);
+            }
+            cached.insert(layout)
+        }
+    };
     let total = layout.total() + usize::from(diff.truncated);
     let max_scroll = total.saturating_sub(height);
-    let scroll = o.diff_scroll.min(max_scroll);
+    let scroll = scroll.min(max_scroll);
     render_diff_lines(b, body, diff, layout, scroll, base, p);
-    (height, max_scroll)
+    (height, max_scroll, scroll)
 }
 
 /// How a diff's lines fold into rows at one width: a line wider than the column wraps onto
 /// rows below it, whose number gutter is left blank. Built once per diff and width and kept in
-/// the overlay, so a frame wraps only the lines it draws.
+/// the overlay, so a frame wraps only the rows it draws, from where each row starts.
 #[derive(Debug)]
 pub(crate) struct DiffLayout {
     /// The diff it was built for (set key, path, uncommitted), its line count and the width.
@@ -567,6 +578,9 @@ pub(crate) struct DiffLayout {
     text_width: usize,
     /// The first row of each line, then the diff's row count.
     starts: Vec<usize>,
+    /// Each row's start in its line's text, a byte offset. Wrapping starts afresh at a row's
+    /// start, so a frame deep inside one long line wraps from its first row in view.
+    row_starts: Vec<usize>,
 }
 
 impl DiffLayout {
@@ -587,18 +601,17 @@ impl DiffLayout {
             hunk_width: width.saturating_sub(1).max(1),
             text_width: width.saturating_sub(digits * 2 + 3).max(1),
             starts: Vec::with_capacity(diff.lines.len() + 1),
+            row_starts: Vec::with_capacity(diff.lines.len()),
         };
-        let mut total = 0;
         for line in &diff.lines {
-            layout.starts.push(total);
-            let mut rows = 0;
-            wrap_ranges(&line.text, layout.width_of(line), |_, _| {
-                rows += 1;
+            layout.starts.push(layout.row_starts.len());
+            let width = layout.width_of(line);
+            wrap_ranges(&line.text, width, |_, _, at| {
+                layout.row_starts.push(at);
                 true
             });
-            total += rows;
         }
-        layout.starts.push(total);
+        layout.starts.push(layout.row_starts.len());
         layout
     }
 
@@ -628,11 +641,29 @@ impl DiffLayout {
             .saturating_sub(1);
         (line, row - self.starts.get(line).copied().unwrap_or(0))
     }
+
+    /// Where row `row` starts in its line's text.
+    fn row_start(&self, row: usize) -> usize {
+        self.row_starts.get(row).copied().unwrap_or(0)
+    }
+
+    /// The row of `other`, the same diff at another width, that holds the text row `row` of
+    /// this layout starts with: the same line, at the same place in it.
+    fn same_place(&self, row: usize, other: &DiffLayout) -> usize {
+        let row = row.min(self.total().saturating_sub(1));
+        let (line, _) = self.line_at(row);
+        let at = self.row_start(row);
+        let (Some(&first), Some(&end)) = (other.starts.get(line), other.starts.get(line + 1)) else {
+            return 0;
+        };
+        let within = other.row_starts[first..end].partition_point(|&start| start <= at);
+        first + within.saturating_sub(1)
+    }
 }
 
 /// Draws the diff's rows from row `scroll` on: each line's first row with its numbers and
 /// marker, its wrapped rows below with the gutter blank, all in the line's colour. Only the
-/// lines in view are wrapped.
+/// rows in view are wrapped: the first line from the row at the top.
 fn render_diff_lines(
     b: &mut Buffer,
     body: Rect,
@@ -653,7 +684,12 @@ fn render_diff_lines(
         if row >= height {
             break;
         }
-        let rows = wrap_rows(&line.text, layout.width_of(line), skip + height - row);
+        let text = if skip > 0 {
+            line.text.get(layout.row_start(scroll)..).unwrap_or_default()
+        } else {
+            line.text.as_str()
+        };
+        let rows = wrap_rows(text, layout.width_of(line), height - row);
         let (marker, style) = match line.kind {
             DiffLineKind::Hunk => ("", base.fg(p.blue).bg(p.surface0)),
             DiffLineKind::Context => (" ", base.fg(p.text)),
@@ -661,7 +697,8 @@ fn render_diff_lines(
             DiffLineKind::Removed => ("-", base.fg(p.red)),
             DiffLineKind::Note => ("", base.fg(p.overlay0).add_modifier(Modifier::ITALIC)),
         };
-        for (part, text) in rows.iter().enumerate().skip(skip) {
+        for (part, text) in rows.iter().enumerate() {
+            let part = skip + part;
             if row >= height {
                 break;
             }
@@ -701,49 +738,55 @@ fn render_diff_lines(
     }
 }
 
-/// The first `limit` rows of a diff line cleaned (`clean`) and wrapped to `width` columns as
-/// `wrap_ranges` cuts it; an empty line is one empty row.
+/// The first `limit` rows of a diff line made safe to draw (`pieces`) and wrapped to `width`
+/// columns as `wrap_ranges` cuts it; an empty line is one empty row.
 fn wrap_rows(text: &str, width: usize, limit: usize) -> Vec<String> {
     let mut ranges = Vec::new();
-    wrap_ranges(text, width, |start, end| {
+    wrap_ranges(text, width, |start, end, _| {
         ranges.push(start..end);
         ranges.len() < limit
     });
     let end = ranges.last().map_or(0, |range| range.end);
-    let chars: Vec<char> = cleaned_chars(text).take(end).collect();
+    let pieces: Vec<&str> = pieces(text).take(end).map(|piece| piece.text).collect();
     ranges
         .into_iter()
-        .map(|range| chars[range].iter().collect())
+        .map(|range| pieces[range].concat())
         .collect()
 }
 
-/// Cuts a cleaned diff line into rows of at most `width` columns, as a pull request page
-/// soft-wraps it: at a space, the word after it carried whole onto the next row, or at the
-/// character when a word is wider than the column, a wide character never split across two.
-/// The space a row breaks at is dropped, so no row after the first starts with a space. Calls
-/// `row` with each row's char range (into `cleaned_chars`) in order, until it returns false.
-fn wrap_ranges(text: &str, width: usize, mut row: impl FnMut(usize, usize) -> bool) {
-    // The current row starts at `start` and has `used` columns.
+/// Cuts a diff line into rows of at most `width` columns, as a pull request page soft-wraps
+/// it: at a space, the word after it carried whole onto the next row, or between graphemes
+/// when a word is wider than the column, a grapheme (a wide character, an emoji with its
+/// modifiers or joined parts) never split across two. The space a row breaks at is dropped,
+/// so no row after the first starts with a space; a line that starts with a space keeps it as
+/// its first row when the word after it is carried. Calls `row` with each row's piece range
+/// (into `pieces`) and the byte its first piece starts at, in order, until it returns false.
+/// Wrapping from a row's byte gives the rows from that one on.
+fn wrap_ranges(text: &str, width: usize, mut row: impl FnMut(usize, usize, usize) -> bool) {
+    // The current row starts at piece `start`, byte `start_at`, and has `used` columns.
     let mut start = 0;
+    let mut start_at = 0;
     let mut used = 0;
-    // The row's last space after its first character, with the columns after it.
-    let mut space: Option<(usize, usize)> = None;
+    // The row's last space: its piece, its byte and the columns after it.
+    let mut space: Option<(usize, usize, usize)> = None;
     // A row just broke at a space: the spaces that follow are dropped until a word.
     let mut dropping = false;
     let mut end = 0;
-    for (index, character) in cleaned_chars(text).enumerate() {
+    for (index, piece) in pieces(text).enumerate() {
         end = index + 1;
-        let w = unicode_width::UnicodeWidthChar::width(character).unwrap_or(0);
+        let w = piece.width;
+        let is_space = piece.text == " ";
         if dropping {
-            if character == ' ' {
+            if is_space {
                 continue;
             }
             dropping = false;
             start = index;
+            start_at = piece.at;
         }
         if used + w > width && used > 0 {
-            if character == ' ' {
-                if !row(start, index) {
+            if is_space {
+                if !row(start, index, start_at) {
                     return;
                 }
                 dropping = true;
@@ -752,44 +795,79 @@ fn wrap_ranges(text: &str, width: usize, mut row: impl FnMut(usize, usize) -> bo
                 continue;
             }
             match space {
-                Some((at, after)) if after + w <= width => {
-                    if !row(start, at) {
+                Some((at, byte, after)) if after + w <= width => {
+                    // A space can begin only the line's first row: kept, so it is not empty.
+                    let cut = if at == start { at + 1 } else { at };
+                    if !row(start, cut, start_at) {
                         return;
                     }
+                    // A space, or a tab drawn as spaces, is one byte.
                     start = at + 1;
+                    start_at = byte + 1;
                     used = after;
                 }
                 _ => {
-                    if !row(start, index) {
+                    if !row(start, index, start_at) {
                         return;
                     }
                     start = index;
+                    start_at = piece.at;
                     used = 0;
                 }
             }
             space = None;
         }
-        if character == ' ' && index > start {
-            space = Some((index, 0));
-        } else if let Some((_, after)) = space.as_mut() {
+        if is_space {
+            space = Some((index, piece.at, 0));
+        } else if let Some((_, _, after)) = space.as_mut() {
             *after += w;
         }
         used += w;
     }
     if !dropping {
-        row(start, end);
+        row(start, end, start_at);
     }
 }
 
-/// A diff line made safe to draw: tabs as four spaces, other control characters dropped.
-fn cleaned_chars(text: &str) -> impl Iterator<Item = char> + '_ {
-    text.chars().flat_map(|character| {
-        let (repeat, character) = match character {
-            '\t' => (4, ' '),
-            c if c.is_control() => (0, c),
-            c => (1, c),
+/// One piece of a diff line as it is drawn: a grapheme, measured as ratatui draws it, or one of
+/// the four spaces a tab is drawn as. `at` is the byte it starts at.
+#[derive(Clone, Copy)]
+struct Piece<'a> {
+    at: usize,
+    text: &'a str,
+    width: usize,
+}
+
+/// A diff line made safe to draw, in pieces: tabs as four spaces, control characters dropped.
+fn pieces(text: &str) -> impl Iterator<Item = Piece<'_>> {
+    use unicode_segmentation::UnicodeSegmentation;
+    // An ASCII byte followed by another is a grapheme on its own (but `\r` before `\n`), so a
+    // long minified line is laid out without segmenting it. Anything else is segmented from
+    // where it starts, a grapheme boundary.
+    let mut at = 0;
+    let graphemes = std::iter::from_fn(move || {
+        let rest = text.get(at..).filter(|rest| !rest.is_empty())?;
+        let bytes = rest.as_bytes();
+        let len = if bytes[0].is_ascii()
+            && bytes[0] != b'\r'
+            && bytes.get(1).is_none_or(u8::is_ascii)
+        {
+            1
+        } else {
+            rest.graphemes(true).next().map_or(rest.len(), str::len)
         };
-        std::iter::repeat_n(character, repeat)
+        let grapheme = (at, &rest[..len]);
+        at += len;
+        Some(grapheme)
+    });
+    graphemes.flat_map(|(at, grapheme)| {
+        let (repeat, text, width) = match grapheme {
+            "\t" => (4, " ", 1),
+            g if g.len() == 1 && !g.as_bytes()[0].is_ascii_control() => (1, g, 1),
+            g if g.contains(char::is_control) => (0, g, 0),
+            g => (1, g, UnicodeWidthStr::width(g)),
+        };
+        std::iter::repeat_n(Piece { at, text, width }, repeat)
     })
 }
 
@@ -902,5 +980,134 @@ mod tests {
             wrap_rows(&diff.lines[0].text, layout.text_width, 2).len(),
             2
         );
+    }
+
+    #[test]
+    fn a_line_that_starts_with_one_space_breaks_there_before_splitting_a_word() {
+        assert_eq!(wrapped(" b漢bax", 6), vec![" ", "b漢bax"]);
+        assert_eq!(wrapped("  b漢bax", 6), vec![" ", "b漢bax"]);
+        assert_eq!(wrapped(" ab", 6), vec![" ab"]);
+    }
+
+    /// The columns ratatui gives a row as it draws it: each grapheme's width.
+    fn drawn_width(row: &str) -> usize {
+        use unicode_segmentation::UnicodeSegmentation;
+        row.graphemes(true).map(UnicodeWidthStr::width).sum()
+    }
+
+    #[test]
+    fn emoji_are_measured_as_drawn_and_never_split() {
+        let heart = "\u{2764}\u{fe0f}";
+        let line = format!("hearts {} end", heart.repeat(8));
+        assert_eq!(
+            wrapped(&line, 10),
+            vec![
+                "hearts".to_owned(),
+                heart.repeat(5),
+                format!("{} end", heart.repeat(3))
+            ]
+        );
+        let keycaps: String = ('1'..='5').map(|n| format!("{n}\u{fe0f}\u{20e3}")).collect();
+        assert_eq!(
+            wrapped(&format!("{keycaps} x"), 5),
+            vec![
+                "1\u{fe0f}\u{20e3}2\u{fe0f}\u{20e3}",
+                "3\u{fe0f}\u{20e3}4\u{fe0f}\u{20e3}",
+                "5\u{fe0f}\u{20e3} x"
+            ]
+        );
+        let thumb = "\u{1f44d}\u{1f3fd}";
+        assert_eq!(
+            wrapped(&thumb.repeat(3), 4),
+            vec![thumb.repeat(2), thumb.to_owned()]
+        );
+        let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
+        assert_eq!(
+            wrapped(&family.repeat(2), 3),
+            vec![family.to_owned(), family.to_owned()]
+        );
+        assert_eq!(wrapped(&family.repeat(2), 4), vec![family.repeat(2)]);
+        // Every row fits as drawn, and the rows give the line back.
+        for (text, width) in [
+            (line.as_str(), 10),
+            (&format!("{keycaps} x"), 5),
+            (&format!("a{thumb}{family}b {heart}{heart} 漢"), 3),
+        ] {
+            let rows = wrapped(text, width);
+            assert!(
+                rows.iter().all(|row| drawn_width(row) <= width),
+                "{rows:?}"
+            );
+            assert_eq!(rows.concat().replace(' ', ""), text.replace(' ', ""));
+        }
+    }
+
+    #[test]
+    fn wrapping_from_any_row_s_start_gives_the_rows_from_that_one_on() {
+        let lines = [
+            "var a=function(b){return b*2};".repeat(40),
+            format!(" x \t\tlet {} and so\u{7} on 漢字漢字", "word ".repeat(30)),
+            format!("{}\u{2764}\u{fe0f} 1\u{fe0f}\u{20e3}", "\u{1f44d}\u{1f3fd}".repeat(9)),
+            "  ".into(),
+            String::new(),
+        ];
+        for text in &lines {
+            for width in 1..14 {
+                let all = wrapped(text, width);
+                let mut starts = Vec::new();
+                wrap_ranges(text, width, |_, _, at| {
+                    starts.push(at);
+                    true
+                });
+                assert_eq!(starts.len(), all.len(), "{text:?} at {width}");
+                for (row, at) in starts.iter().enumerate() {
+                    assert_eq!(
+                        wrap_rows(&text[*at..], width, usize::MAX),
+                        all[row..],
+                        "{text:?} at {width}, from row {row}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_resize_keeps_the_text_at_the_top_of_the_diff_there() {
+        let diff = FileDiff {
+            lines: (0..20)
+                .map(|n| DiffLine {
+                    kind: DiffLineKind::Added,
+                    old: None,
+                    new: Some(n + 1),
+                    text: (0..30).map(|k| format!("l{n}w{k} ")).collect(),
+                })
+                .collect(),
+            ..FileDiff::default()
+        };
+        let key = ("errand:a".to_owned(), "a.rs".to_owned(), false);
+        let narrow = DiffLayout::new(key.clone(), &diff, 40);
+        let wide = DiffLayout::new(key, &diff, 90);
+        let top = |layout: &DiffLayout, row: usize| {
+            let (line, _) = layout.line_at(row);
+            let text = &diff.lines[line].text[layout.row_start(row)..];
+            text.split(' ').next().unwrap_or_default().to_owned()
+        };
+        for row in 0..narrow.total() {
+            let moved = narrow.same_place(row, &wide);
+            let rows = wrap_rows(
+                &diff.lines[wide.line_at(moved).0].text[wide.row_start(moved)..],
+                wide.text_width,
+                1,
+            );
+            let word = top(&narrow, row);
+            assert!(
+                rows[0].split(' ').any(|w| w == word),
+                "row {row} ({word}) moved to {moved}: {rows:?}"
+            );
+            // And back: a row's own text stays at the top.
+            let back = wide.same_place(moved, &narrow);
+            assert_eq!(narrow.line_at(back).0, narrow.line_at(row).0);
+            assert!(back <= row);
+        }
     }
 }

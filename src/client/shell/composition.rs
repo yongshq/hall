@@ -613,6 +613,7 @@ impl ClientShellState {
                 self.hits.changes_list_height = changes.list_height;
                 self.hits.changes_diff_height = changes.diff_height;
                 self.hits.changes_diff_max_scroll = changes.diff_max_scroll;
+                self.hits.changes_diff_scroll = changes.diff_scroll;
                 rendered.cursor
             };
             frame.replace_from_ratatui_buffer_preserving_effects(&composed, cursor);
@@ -620,8 +621,12 @@ impl ClientShellState {
         if let Some(ClientShellOverlay::Help(help)) = self.overlay.as_mut() {
             help.scroll = help.scroll.min(self.hits.help_max_scroll);
         }
-        if let Some(ClientShellOverlay::Changes(changes)) = self.overlay.as_mut() {
-            changes.diff_scroll = changes.diff_scroll.min(self.hits.changes_diff_max_scroll);
+        // The diff scrolls from where it was drawn: within it, and at the same text after a
+        // resize. A diff column not drawn keeps its place.
+        if let (Some(ClientShellOverlay::Changes(changes)), Some(scroll)) =
+            (self.overlay.as_mut(), self.hits.changes_diff_scroll)
+        {
+            changes.diff_scroll = scroll;
         }
         if let Some(ClientShellOverlay::ProductAnnouncement(announcement)) = self.overlay.as_mut() {
             announcement.scroll = announcement

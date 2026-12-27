@@ -814,6 +814,197 @@ fn changes_frame_at_the_bottom_of_a_capped_diff() {
     println!("changes frame at the bottom of a capped diff: {per_frame:?}");
 }
 
+/// Frames of the Changes view at the top and the bottom of one minified line of 3.9 MB in a
+/// diff column 60 wide. Run it in release:
+/// `cargo test --release --bin hall changes_frame_inside_one_very_long_line -- --ignored --nocapture`.
+#[test]
+#[ignore = "manual Changes view frame profile"]
+fn changes_frame_inside_one_very_long_line() {
+    let diff = FileDiff {
+        lines: vec![
+            DiffLine {
+                kind: DiffLineKind::Hunk,
+                old: None,
+                new: None,
+                text: "@@ -0,0 +1 @@".into(),
+            },
+            DiffLine {
+                kind: DiffLineKind::Added,
+                old: None,
+                new: Some(1),
+                text: "var a=function(b){return b*2};".repeat(130_000),
+            },
+        ],
+        ..FileDiff::default()
+    };
+    let (mut state, generation) = opened_with(sets());
+    state.receive_changes_diff(generation, "errand:ansel-fix", "src/lib.rs", false, diff);
+    state.handle_input_bytes(b"\t");
+    state.handle_input_bytes(b"\t");
+    let start = std::time::Instant::now();
+    state.compose(135, 40).expect("frame");
+    println!("layout and first frame: {:?}", start.elapsed());
+    assert_eq!(state.hits.changes_diff.width, 60);
+    let frames = 50;
+    let time = |state: &mut ClientShellState| {
+        let start = std::time::Instant::now();
+        for _ in 0..frames {
+            state.compose(135, 40).expect("frame");
+        }
+        start.elapsed() / frames
+    };
+    let top = time(&mut state);
+    state.handle_input_bytes(b"G");
+    state.compose(135, 40).expect("frame");
+    let bottom = time(&mut state);
+    let screen = rows(&state.compose(135, 40).expect("frame")).join("\n");
+    assert!(!screen.contains("+var a"), "at the bottom:\n{screen}");
+    assert!(screen.contains("b*2};"), "at the bottom:\n{screen}");
+    println!("changes frame inside one very long line: top {top:?}, bottom {bottom:?}");
+}
+
+/// A diff of one added line per text, in the first set's first file, opened with the diff
+/// focused.
+fn diff_focused(texts: Vec<String>) -> ClientShellState {
+    let mut diff = FileDiff {
+        lines: vec![DiffLine {
+            kind: DiffLineKind::Hunk,
+            old: None,
+            new: None,
+            text: format!("@@ -0,0 +1,{} @@", texts.len()),
+        }],
+        ..FileDiff::default()
+    };
+    for (index, text) in texts.into_iter().enumerate() {
+        diff.lines.push(DiffLine {
+            kind: DiffLineKind::Added,
+            old: None,
+            new: Some(index + 1),
+            text,
+        });
+    }
+    let (mut state, generation) = opened_with(sets());
+    state.receive_changes_diff(generation, "errand:ansel-fix", "src/lib.rs", false, diff);
+    state.handle_input_bytes(b"\t");
+    state.handle_input_bytes(b"\t");
+    assert_eq!(changes_of(&state).focus, ChangesFocus::Diff);
+    state
+}
+
+/// The words of the diff column's rows, at `width` by `height`.
+fn diff_rows(state: &mut ClientShellState, width: u16, height: u16) -> Vec<String> {
+    let frame = state.compose(width, height).expect("frame");
+    let diff = state.hits.changes_diff;
+    (diff.y + 1..diff.bottom())
+        .map(|y| {
+            (diff.x..diff.right())
+                .map(|x| frame.cells[y as usize * frame.width as usize + x as usize].symbol.as_str())
+                .collect()
+        })
+        .collect()
+}
+
+/// The first word of a `many.txt` line on the diff's top row.
+fn top_word(rows: &[String]) -> String {
+    rows[0]
+        .split_whitespace()
+        .map(|word| word.trim_start_matches('+'))
+        .find(|word| word.starts_with('m'))
+        .unwrap_or_else(|| panic!("a word at the top: {rows:?}"))
+        .to_owned()
+}
+
+#[test]
+fn a_resize_keeps_the_line_at_the_top_of_the_diff_there() {
+    // The review's repro: 200 lines of about 150 characters, five pages down at 130 columns.
+    let lines = (1..=200)
+        .map(|n| (0..21).map(|k| format!("m{n}w{k}")).collect::<Vec<_>>().join(" "))
+        .collect();
+    let mut state = diff_focused(lines);
+    diff_rows(&mut state, 130, 40);
+    for _ in 0..5 {
+        state.handle_input_bytes(b" ");
+        diff_rows(&mut state, 130, 40);
+    }
+    let rows = diff_rows(&mut state, 130, 40);
+    let mut word = top_word(&rows);
+    assert!(changes_of(&state).diff_scroll > 100, "{rows:?}");
+    // The word at the top before each resize is on the top row after it.
+    for (width, height) in [(220, 40), (130, 40), (90, 30), (50, 30), (130, 40)] {
+        let rows = diff_rows(&mut state, width, height);
+        assert!(
+            rows[0].split_whitespace().any(|w| w.trim_start_matches('+') == word),
+            "{word} stays at the top at {width} columns: {:?}",
+            rows[0]
+        );
+        word = top_word(&rows);
+    }
+}
+
+#[test]
+fn a_one_column_view_keeps_the_diff_s_place_while_another_column_shows() {
+    let lines = (1..=200)
+        .map(|n| (0..21).map(|k| format!("m{n}w{k}")).collect::<Vec<_>>().join(" "))
+        .collect();
+    let mut state = diff_focused(lines);
+    diff_rows(&mut state, 52, 30);
+    for _ in 0..3 {
+        state.handle_input_bytes(b" ");
+        diff_rows(&mut state, 52, 30);
+    }
+    let scroll = changes_of(&state).diff_scroll;
+    let word = top_word(&diff_rows(&mut state, 52, 30));
+    assert!(scroll > 0);
+    for _ in 0..3 {
+        state.handle_input_bytes(b"\t");
+        state.compose(52, 30).expect("frame");
+        assert_eq!(changes_of(&state).diff_scroll, scroll);
+    }
+    assert_eq!(changes_of(&state).focus, ChangesFocus::Diff);
+    assert_eq!(top_word(&diff_rows(&mut state, 52, 30)), word);
+}
+
+#[test]
+fn emoji_wrap_as_drawn_so_nothing_after_them_is_cut() {
+    // The review's repro: sixty hearts with the emoji selector, then a word.
+    let heart = "\u{2764}\u{fe0f}";
+    let thumb = "\u{1f44d}\u{1f3fd}";
+    let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
+    let mut state = diff_focused(vec![
+        format!("hearts {} LAST-HEART-WORD", heart.repeat(60)),
+        format!("thumbs {} LAST-THUMB-WORD", thumb.repeat(40)),
+        format!("family {} LAST-FAMILY-WORD", family.repeat(40)),
+    ]);
+    let rows = diff_rows(&mut state, 200, 50);
+    let screen = rows.join("\n");
+    for word in ["LAST-HEART-WORD", "LAST-THUMB-WORD", "LAST-FAMILY-WORD"] {
+        assert!(screen.contains(word), "{word}:\n{screen}");
+    }
+    // Each emoji drawn whole, none cut at a row's end: as many as the line has.
+    for (emoji, count) in [(heart, 60), (thumb, 40), (family, 40)] {
+        assert_eq!(screen.matches(emoji).count(), count, "{emoji}:\n{screen}");
+    }
+    // The thumbs fill their rows, two columns each, not half the column.
+    let diff = state.hits.changes_diff;
+    let text_width = diff.width as usize - 7;
+    let full = rows.iter().find(|row| row.contains(thumb)).expect("thumbs");
+    assert!(full.matches(thumb).count() >= (text_width - "thumbs ".len()) / 2, "{full}");
+}
+
+#[test]
+fn the_bottom_of_one_very_long_line_shows_its_last_words() {
+    let words: Vec<String> = (0..20_000).map(|k| format!("t{k}")).collect();
+    let mut state = diff_focused(vec![words.join(" ")]);
+    diff_rows(&mut state, 135, 40);
+    state.handle_input_bytes(b"G");
+    let rows = diff_rows(&mut state, 135, 40);
+    let tokens: Vec<&str> = rows.iter().flat_map(|row| row.split_whitespace()).collect();
+    // The rows in view, in order, are the line's last words, every one of them.
+    let last = &words[words.len() - tokens.len() + 1..];
+    assert_eq!(tokens.last().copied(), Some("t19999"), "{rows:?}");
+    assert_eq!(&tokens[1..], last.iter().map(String::as_str).collect::<Vec<_>>());
+}
+
 #[test]
 fn an_older_server_without_the_pane_list_scans_the_snapshot_s_folders() {
     let mut state = super::reeve_tree::reeve_state(super::reeve_tree::listing());

@@ -6,8 +6,8 @@ Hall is a modified version of herdr v0.9.0 (commit b99002ac99b09e00b4ca692436cb1
 
 | File | Change |
 |---|---|
-| `Cargo.toml` | Package renamed `hall` (binary `hall`), description, `publish = false`; `[workspace]` with `crates/*` beside the root package. |
-| `Cargo.lock` | Package renamed; the stand-in's dependencies added. |
+| `Cargo.toml` | Package renamed `hall` (binary `hall`), description, `publish = false`; `[workspace]` with `crates/*` beside the root package; `unicode-segmentation` (already in the tree through ratatui) for the Changes view's diff wrap, which measures by grapheme as ratatui draws. |
+| `Cargo.lock` | Package renamed; the stand-in's dependencies added; hall's own `unicode-segmentation` dependency. |
 | `.gitignore` | Hall's docs let through herdr's `/docs/*` rule. |
 | `.cargo/config.toml` | `RUST_TEST_THREADS=1`: herdr's tests share process-wide state and run upstream under nextest. |
 | `build.rs` | External-contributor cargo warning dropped. |
@@ -270,14 +270,14 @@ Hall is a modified version of herdr v0.9.0 (commit b99002ac99b09e00b4ca692436cb1
 | `src/client/events.rs` | The `ChangesScanned` and `ChangesDiff` loop events; `ChangesDiff` says whether its file is an errand copy's uncommitted edit, since an errand's set can list one path in its commits and in its copy. |
 | `src/client/shell_runtime.rs` | The `ChangesScan` and `ChangesDiff` shell actions run git on a thread of their own. |
 | `src/client/shell.rs` | The `changes` module. |
-| `src/client/shell/state.rs` | The `Changes` overlay and its kind; the two shell actions; the `ChangesPanes` request kind, the server's pane list the view takes its folders from (a snapshot can hold a working directory from before a `cd`); the view's columns, rows and diff scroll in the hit map. |
+| `src/client/shell/state.rs` | The `Changes` overlay and its kind; the two shell actions; the `ChangesPanes` request kind, the server's pane list the view takes its folders from (a snapshot can hold a working directory from before a `cd`); the view's columns, rows and diff scroll in the hit map, and the row its diff was drawn from. |
 | `src/client/shell/actions.rs` | `Changes` opens the view; the server's pane list it asks for goes back to it. |
 | `src/client/shell/global_menu.rs` | The menu lists "changes", before "detach". |
 | `src/client/shell/worktrees.rs` | The worktree result match covers the Changes view's pane list request. |
 | `src/client/shell/tests/chrome_context.rs` | The global menu test picks "detach" one row lower, below "changes". |
 | `src/client/shell/overlays.rs` | The Changes view is drawn by `changes_render`, and its geometry returned with the overlay; its diff layout type is passed up to the view's state, which keeps it between frames. |
 | `src/client/shell/render.rs` | Passes the Changes view's diff layout type on to the shell, where the view's state keeps it. |
-| `src/client/shell/composition.rs` | The view's geometry goes to the hit map, and its diff scroll is kept within the diff. |
+| `src/client/shell/composition.rs` | The view's geometry goes to the hit map, and its diff scroll is set to the row the diff was drawn from: kept within the diff, at the same text after a resize, and left alone while the diff column is not drawn. |
 | `src/client/shell/overlay_input.rs` | Keys go to the Changes view while it is open. |
 | `src/client/shell/mouse.rs` | The mouse goes to the Changes view while it is open: the wheel scrolls the column under it, a click selects a set or a file. |
 | `src/client/shell/input_source.rs` | The Changes view asks for ASCII input, as the help does, for its letter keys. |
