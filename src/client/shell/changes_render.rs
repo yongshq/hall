@@ -575,8 +575,9 @@ fn render_file_row(
         (None, Some(special)) => (special.short().to_owned(), String::new()),
         (None, None) => counts(file).unwrap_or_else(|| ("bin".to_owned(), String::new())),
     };
+    // The counts end a column short of the right edge, and a column parts them from the path.
     let counts_width = plus.len() + minus.len() + usize::from(!minus.is_empty()) + 1;
-    let path_width = width.saturating_sub(5 + counts_width);
+    let path_width = width.saturating_sub(5 + counts_width + 1);
     let x = put_segment(
         b,
         rect.x,
@@ -1228,6 +1229,49 @@ mod tests {
         let row: String = (0..50).map(|x| b[(x, 1)].symbol().to_owned()).collect();
         assert!(row.contains("plain"), "{row:?}");
         assert!((0..50).all(|x| !b[(x, 1)].modifier.contains(Modifier::BOLD)));
+    }
+
+    fn file_row(path: &str, width: u16, hit: Option<ChangesHit>) -> String {
+        let file = ChangedFile {
+            path: path.into(),
+            old_path: None,
+            status: 'M',
+            added: Some(1),
+            removed: Some(0),
+            untracked: false,
+            uncommitted: false,
+            special: None,
+        };
+        let rect = Rect::new(0, 0, width, 1);
+        let mut b = Buffer::empty(rect);
+        let p = Palette::catppuccin();
+        render_file_row(&mut b, rect, &file, hit, Style::default(), &p);
+        (0..width).map(|x| b[(x, 0)].symbol().to_owned()).collect()
+    }
+
+    #[test]
+    fn a_column_parts_a_path_that_fills_its_width_from_the_counts() {
+        // A path just as wide as the row leaves it, then one a cut shortens.
+        assert_eq!(
+            file_row("z_small0.txt", 24, None),
+            "   M z_small0.txt +1 -0 "
+        );
+        assert_eq!(
+            file_row("z_small0.txt", 24, Some(ChangesHit::Lines(1))),
+            "   M z_small0.txt 1 hit "
+        );
+        assert_eq!(
+            file_row("z_small0.txt", 23, Some(ChangesHit::Name)),
+            "   M z_small0.txt name "
+        );
+        assert_eq!(
+            file_row("src/deep/name.txt", 20, None),
+            "   M …ame.txt +1 -0 "
+        );
+        assert_eq!(
+            file_row("src/deep/name.txt", 20, Some(ChangesHit::Lines(2))),
+            "   M …me.txt 2 hits "
+        );
     }
 
     fn wrapped(text: &str, width: usize) -> Vec<String> {

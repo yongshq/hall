@@ -2,13 +2,14 @@
 //! files whose path or changed lines (added and removed, never context) hold it, smartcase, a
 //! plain substring. The first `/` reads every listed file's diff once, off the UI thread (one
 //! `git diff` per part of a set, and after a cut a few more, the smallest files first, under
-//! the caps one file's diff has), and indexes the changed lines in memory; every key after that searches the index,
-//! never git. Names are searched at once, while the files are still being read.
+//! the caps one file's diff has), and indexes the changed lines in memory; every key after
+//! that searches the index, never git. Names are searched at once, while the files are still
+//! being read.
 //!
 //! A key searches between two frames when the lines it looks through are few (a query that
 //! extends the last one looks only through the files whose lines held that one); past that it
-//! searches on a thread of its own, the list keeping the last hits until the new ones come, a
-//! search overtaken by a newer key stopping where it is.
+//! searches on the one search thread, the list keeping the last hits until the new ones come,
+//! a search overtaken by a newer key stopping where it is.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -20,8 +21,8 @@ use crate::client::changes::{
 };
 use crate::client::shell::changes::{diff_key, ClientChangesPanel};
 
-/// The most bytes of changed lines a key searches through itself; more is searched on a
-/// thread of its own. A full search runs at about 2 to 4 GB/s here, a query with a hit on
+/// The most bytes of changed lines a key searches through itself; more is searched on the one
+/// search thread. A full search runs at about 2 to 4 GB/s here, a query with a hit on
 /// every line far slower, so this keeps a key under a millisecond or so.
 const SEARCH_IN_LOOP_BYTES: usize = 1 << 20;
 

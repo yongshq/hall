@@ -294,24 +294,11 @@ fn lock<T>(queue: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Says the queue's thread no longer runs when that thread ends in a panic, so the next piece
-/// queued starts a thread again rather than waiting for one that is gone.
-struct Stopped<T: 'static>(&'static std::sync::Mutex<LatestOnly<T>>);
-
-impl<T> Drop for Stopped<T> {
-    fn drop(&mut self) {
-        // Ended without a panic, the thread said so itself under the lock, and a newer thread
-        // may run by now: only a panic, with `running` still the dead thread's, resets it.
-        if std::thread::panicking() {
-            lock(self.0).running = false;
-        }
-    }
-}
-
 /// Queues `work` for `queue`'s thread, in place of any still waiting, and starts that thread
 /// when none runs. The thread runs the latest piece queued until none is left. The hand-over
 /// is under the one lock, so a piece queued as the thread finds the queue empty starts a
-/// thread of its own and is never lost. A piece that panics ends the thread, never the queue.
+/// thread of its own and is never lost. A piece that panics ends only itself: the thread goes
+/// on to the piece queued meanwhile, so none is left waiting for a thread that is gone.
 fn run_latest<T: Send + 'static>(
     queue: &'static std::sync::Mutex<LatestOnly<T>>,
     name: &str,
@@ -327,7 +314,6 @@ fn run_latest<T: Send + 'static>(
     let spawned = std::thread::Builder::new()
         .name(name.into())
         .spawn(move || {
-            let _stopped = Stopped(queue);
             loop {
                 let next = {
                     let mut slot = lock(queue);
@@ -338,7 +324,8 @@ fn run_latest<T: Send + 'static>(
                 let Some(work) = next else {
                     return;
                 };
-                run(work);
+                // The panic is told by the hook as ever; nothing the piece held is used after.
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(work)));
             }
         });
     match spawned {
@@ -425,11 +412,14 @@ fn index_set_within(
         let budget = (*left).min(MAX_PART_BYTES);
         let (read, spent) = read_part(source, files, budget, MAX_PATHSPEC_BYTES, cancelled);
         *left = left.saturating_sub(spent);
-        indexed.extend(read.into_iter().map(|(file, diff)| IndexedFile {
-            path: file.path.clone(),
-            uncommitted: file.uncommitted,
-            index: FileIndex::new(&diff),
-            diff,
+        indexed.extend(read.into_iter().map(|(file, mut diff)| {
+            diff.lines.shrink_to_fit();
+            IndexedFile {
+                path: file.path.clone(),
+                uncommitted: file.uncommitted,
+                index: FileIndex::new(&diff),
+                diff,
+            }
         }));
     }
     indexed
@@ -444,9 +434,10 @@ fn index_set_within(
 /// their literal paths, as many to one as `chunk` bytes of paths and `MAX_BATCH_LINES` changed
 /// lines take, its untracked files from disk, each at most as much as one is shown. A file a
 /// diff's cut fell in is read alone, under its own cap, as the preview reads it, once the rest
-/// is read. Once what is kept takes `budget` bytes, nothing more is read (it can pass that by
-/// one diff's cap): a file left out has its name still searched, and the panel counts it as
-/// not searched. `cancelled` is asked before each read.
+/// is read. Once what is kept takes `budget` bytes, nothing more is read. It can pass that by
+/// what one read keeps: the cap is on git's output, and a diff at its cap keeps more than that
+/// once held and indexed (about 14 MB for one 4 MB diff). A file left out has its name still
+/// searched, and the panel counts it as not searched. `cancelled` is asked before each read.
 fn read_part<'a>(
     source: &ChangeSource,
     files: &'a [ChangedFile],
@@ -756,6 +747,10 @@ impl FileIndex {
             fold_into(&line.text, &mut index.folded);
             index.folded.push('\n');
         }
+        // Kept for as long as the search is, at the size counted for it.
+        index.text.shrink_to_fit();
+        index.folded.shrink_to_fit();
+        index.lines.shrink_to_fit();
         index
     }
 
@@ -940,7 +935,7 @@ pub(crate) fn name_hits(
     (hits, matched)
 }
 
-/// A search too big to run between two keys, for a thread of its own.
+/// A search too big to run between two keys, run on the one search thread.
 #[derive(Debug, Clone)]
 pub(crate) struct ChangesSearchRequest {
     /// The search's own generation: a result of an older one is dropped, and one running
@@ -3009,7 +3004,7 @@ mod tests {
             let _ = sent.send(true);
         };
         run_latest(&PANIC_QUEUE, "hall-test-panics", (true, sent.clone()), run);
-        // The thread is gone, and says so.
+        // The thread, with nothing left to run, is gone, and says so.
         wait_until("the queue no longer runs", || !lock(&PANIC_QUEUE).running);
         // The next piece starts a thread again and runs.
         run_latest(&PANIC_QUEUE, "hall-test-panics", (false, sent), run);
@@ -3018,6 +3013,52 @@ mod tests {
             Ok(true)
         );
         assert_eq!(lock(&PANIC_QUEUE).started, 2);
+    }
+
+    static PANICKING_QUEUE: std::sync::Mutex<LatestOnly<Panics>> =
+        std::sync::Mutex::new(LatestOnly::new());
+
+    /// The thread the hook below holds while it panics.
+    const HELD_THREAD: &str = "hall-test-held-panic";
+
+    #[test]
+    fn a_piece_queued_while_another_panics_still_runs() {
+        // The hook holds the queue's thread in its panic until a second piece is queued.
+        let (panicking_tx, panicking) = std::sync::mpsc::channel::<()>();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let held = std::sync::Mutex::new(Some((panicking_tx, released)));
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if std::thread::current().name() == Some(HELD_THREAD) {
+                if let Some((panicking_tx, released)) = lock(&held).take() {
+                    let _ = panicking_tx.send(());
+                    let _ = released.recv();
+                }
+            }
+            previous(info);
+        }));
+        let (sent, ran) = std::sync::mpsc::channel();
+        let run: fn(Panics) = |(panics, sent)| {
+            assert!(!panics, "a piece that panics, for the test");
+            let _ = sent.send(true);
+        };
+        run_latest(&PANICKING_QUEUE, HELD_THREAD, (true, sent.clone()), run);
+        panicking
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the first piece panics");
+        // Queued while the thread panics: it still runs, so it waits.
+        run_latest(&PANICKING_QUEUE, HELD_THREAD, (false, sent), run);
+        assert!(lock(&PANICKING_QUEUE).next.is_some());
+        release.send(()).unwrap();
+        assert_eq!(
+            ran.recv_timeout(std::time::Duration::from_secs(10)),
+            Ok(true),
+            "the piece queued during the panic runs"
+        );
+        assert_eq!(lock(&PANICKING_QUEUE).started, 1, "on the same thread");
+        wait_until("the queue no longer runs", || {
+            !lock(&PANICKING_QUEUE).running
+        });
     }
 
     /// How many git commands `read` runs on this thread.
