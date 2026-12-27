@@ -199,17 +199,19 @@ fn render_panel_header(
     if o.search.active() {
         if o.filtering() {
             let matched = o.search.matched;
-            put_segment(
+            let style = base.fg(p.accent);
+            let full = format!(
+                "  {matched} file{} match{}",
+                plural(matched),
+                if matched == 1 { "es" } else { "" }
+            );
+            let short = format!("  {matched} match");
+            put_whole(
                 b,
                 x,
                 inner.y,
                 right,
-                &format!(
-                    "  {matched} file{} match{}",
-                    if matched == 1 { "" } else { "s" },
-                    if matched == 1 { "es" } else { "" }
-                ),
-                base.fg(p.accent),
+                &[vec![(full, style)], vec![(short, style)]],
             );
         }
         return render_query_line(b, inner, o, base, p);
@@ -231,23 +233,20 @@ fn render_panel_header(
         .flat_map(|set| &set.files)
         .filter_map(|f| f.removed)
         .sum();
-    let x = put_segment(
+    put_whole(
         b,
         x,
         inner.y,
         right,
-        &format!("  {files} file{} ", if files == 1 { "" } else { "s" }),
-        base.fg(p.overlay1),
+        &count_forms(
+            format!("  {files} file{}", plural(files)),
+            None,
+            added,
+            removed,
+            base,
+            p,
+        ),
     );
-    let x = put_segment(
-        b,
-        x,
-        inner.y,
-        right,
-        &format!("+{added} "),
-        base.fg(p.green),
-    );
-    put_segment(b, x, inner.y, right, &format!("-{removed}"), base.fg(p.red));
     let (text, color) = if o.loading {
         (" reading git…".to_owned(), p.yellow)
     } else if let Some(note) = o.note.as_deref() {
@@ -511,23 +510,63 @@ fn render_set_detail(
         .filter(|&(file, _)| o.shown(index, file))
         .map(|(_, file)| file)
         .collect();
-    let text = if o.filtering() {
-        format!("{} of {count} file{} ", files.len(), plural(count))
+    let (text, short) = if o.filtering() {
+        (
+            format!("{} of {count} file{}", files.len(), plural(count)),
+            Some(format!("{} of {count}", files.len())),
+        )
     } else {
-        format!("{count} file{} ", plural(count))
+        (format!("{count} file{}", plural(count)), None)
     };
-    x = put_segment(b, x, rect.y, right, &text, style.fg(p.overlay1));
     let added: usize = files.iter().filter_map(|file| file.added).sum();
     let removed: usize = files.iter().filter_map(|file| file.removed).sum();
-    x = put_segment(
+    put_whole(
         b,
         x,
         rect.y,
         right,
-        &format!("+{added} "),
-        style.fg(p.green),
+        &count_forms(text, short, added, removed, style, p),
     );
-    put_segment(b, x, rect.y, right, &format!("-{removed}"), style.fg(p.red));
+}
+
+/// A line's file count and lines, `12 files +250012 -22`, from its fullest form to its
+/// shortest: the removed lines go first, then the added, then the count's own short form
+/// (`12 of 18` for `12 of 18 files`) when it has one.
+fn count_forms(
+    count: String,
+    short: Option<String>,
+    added: usize,
+    removed: usize,
+    style: Style,
+    p: &Palette,
+) -> Vec<Vec<(String, Style)>> {
+    let count = (count, style.fg(p.overlay1));
+    let added = (format!(" +{added}"), style.fg(p.green));
+    let removed = (format!(" -{removed}"), style.fg(p.red));
+    let mut forms = vec![
+        vec![count.clone(), added.clone(), removed],
+        vec![count.clone(), added],
+        vec![count],
+    ];
+    forms.extend(short.map(|short| vec![(short, style.fg(p.overlay1))]));
+    forms
+}
+
+/// Draws the first of `forms` that fits whole between `x` and `right`, and none when none
+/// does: a count is shown whole or not at all, never cut mid-number.
+fn put_whole(b: &mut Buffer, x: u16, y: u16, right: u16, forms: &[Vec<(String, Style)>]) {
+    let room = right.saturating_sub(x) as usize;
+    let fits = |form: &&Vec<(String, Style)>| {
+        form.iter()
+            .map(|(text, _)| display_width(text) as usize)
+            .sum::<usize>()
+            <= room
+    };
+    if let Some(form) = forms.iter().find(fits) {
+        form.iter().fold(x, |x, (text, style)| {
+            put_segment(b, x, y, right, text, *style)
+        });
+    }
 }
 
 fn plural(count: usize) -> &'static str {
@@ -1272,6 +1311,94 @@ mod tests {
             file_row("src/deep/name.txt", 20, Some(ChangesHit::Lines(2))),
             "   M …me.txt 2 hits "
         );
+    }
+
+    /// The numbers in a drawn row, each run of digits whole.
+    fn numbers(row: &str) -> Vec<String> {
+        row.split(|c: char| !c.is_ascii_digit())
+            .filter(|run| !run.is_empty())
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[test]
+    fn the_header_and_a_set_s_line_never_cut_a_number() {
+        use crate::client::changes::{ChangeSet, ChangeSource, ChangedFile};
+        use crate::client::shell::config::CHANGES_MIN_WIDTH;
+        // 18 files, +250012 -22; the 12 named `needle` hold +100012 -16.
+        let file = |path: String, added: usize, removed: usize| ChangedFile {
+            path,
+            old_path: None,
+            status: 'M',
+            added: Some(added),
+            removed: Some(removed),
+            untracked: false,
+            uncommitted: false,
+            special: None,
+        };
+        let mut files: Vec<ChangedFile> = (0..12)
+            .map(|i| {
+                let (added, removed) = if i == 0 { (100_001, 5) } else { (1, 1) };
+                file(format!("needle{i}.txt"), added, removed)
+            })
+            .collect();
+        files.extend((0..6).map(|i| file(format!("other{i}.txt"), 25_000, 1)));
+        let mut panel = ClientChangesPanel {
+            focus: ChangesFocus::List,
+            sets: vec![ChangeSet {
+                key: "folder:/r".into(),
+                group: None,
+                label: "r: uncommitted".into(),
+                state: None,
+                source: ChangeSource::Worktree {
+                    root: "/r".into(),
+                    head: "HEAD".into(),
+                },
+                copy: None,
+                files,
+                more_files: 0,
+            }],
+            ..ClientChangesPanel::default()
+        };
+        let p = Palette::catppuccin();
+        let draw = |panel: &ClientChangesPanel, width: u16| {
+            let area = Rect::new(0, 0, width, 12);
+            let mut b = Buffer::empty(area);
+            render_changes_panel(&mut b, area, None, panel, None, &p);
+            let row = |y: u16| -> String { (0..width).map(|x| b[(x, y)].symbol()).collect() };
+            // The header, and the set's line under its group and label.
+            let set_line = (2..12)
+                .map(row)
+                .find(|line| {
+                    line.contains("file") || line.trim_start().starts_with(char::is_numeric)
+                })
+                .unwrap_or_default();
+            (row(0), set_line)
+        };
+        // From the narrowest panel drawn (a 70 or 90 column hall) to one wide enough for all.
+        let check = |panel: &ClientChangesPanel, header_ok: &[&str], set_ok: &[&str]| {
+            for width in CHANGES_MIN_WIDTH..=60 {
+                let (header, set) = draw(panel, width);
+                for n in numbers(&header) {
+                    assert!(header_ok.contains(&n.as_str()), "{width}: {header:?}");
+                }
+                for n in numbers(&set) {
+                    assert!(set_ok.contains(&n.as_str()), "{width}: {set:?}");
+                }
+            }
+            let (header, set) = draw(panel, 60);
+            assert_eq!(numbers(&header), header_ok, "{header:?}");
+            assert_eq!(numbers(&set), set_ok, "{set:?}");
+        };
+        check(&panel, &["18", "250012", "22"], &["18", "250012", "22"]);
+        panel.search.query = "needle".into();
+        panel.refresh_hits();
+        assert!(panel.filtering());
+        check(&panel, &["12"], &["12", "18", "100012", "16"]);
+        // At the narrowest, each line still says how many files it counts.
+        let (header, set) = draw(&panel, CHANGES_MIN_WIDTH);
+        assert!(header.contains(" 12 match"), "{header:?}");
+        assert!(set.contains("12 of 18"), "{set:?}");
     }
 
     fn wrapped(text: &str, width: usize) -> Vec<String> {
