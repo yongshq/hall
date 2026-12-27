@@ -722,7 +722,17 @@ fn render_diff_lines(
                 )
             };
             let x = put_segment(b, rect.x, y, rect.right(), &gutter, base.fg(p.overlay0));
-            put_segment(b, x, y, rect.right(), &format!("{marker}{text}"), style);
+            // Clipped as ratatui draws it, grapheme by grapheme, the rule the wrap measured the
+            // row by: a whole-string width can be narrower (an Arabic lam-alef pair is one
+            // column as a string, two as drawn) and would cut the row's end.
+            put_text(
+                b,
+                x,
+                y,
+                rect.right().saturating_sub(x),
+                &format!("{marker}{text}"),
+                style,
+            );
         }
         skip = 0;
     }

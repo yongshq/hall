@@ -992,6 +992,21 @@ fn emoji_wrap_as_drawn_so_nothing_after_them_is_cut() {
 }
 
 #[test]
+fn a_row_with_lam_alef_pairs_is_drawn_to_its_end() {
+    // The review's repro: each lam-alef pair is one column as a string and two as drawn.
+    let pairs = ["\u{644}\u{627}"; 6].join(" ");
+    let mut state = diff_focused(vec![
+        format!("{pairs} END"),
+        format!("arabic {pairs} LAST-ARABIC-WORD"),
+    ]);
+    let rows = diff_rows(&mut state, 135, 40);
+    let screen = rows.join("\n");
+    assert!(screen.contains(" END"), "{screen}");
+    assert!(screen.contains("LAST-ARABIC-WORD"), "{screen}");
+    assert_eq!(screen.matches("\u{644}\u{627}").count(), 12, "{screen}");
+}
+
+#[test]
 fn the_bottom_of_one_very_long_line_shows_its_last_words() {
     let words: Vec<String> = (0..20_000).map(|k| format!("t{k}")).collect();
     let mut state = diff_focused(vec![words.join(" ")]);
