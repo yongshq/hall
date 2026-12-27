@@ -7,7 +7,7 @@ Hall is a modified version of herdr v0.9.0 (commit b99002ac99b09e00b4ca692436cb1
 | File | Change |
 |---|---|
 | `Cargo.toml` | Package renamed `hall` (binary `hall`), description, `publish = false`; `[workspace]` with `crates/*` beside the root package; `unicode-segmentation` (already in the tree through ratatui) for the Changes view's diff wrap, which measures by grapheme as ratatui draws. |
-| `Cargo.lock` | Package renamed; the stand-in's dependencies added; hall's own `unicode-segmentation` dependency. |
+| `Cargo.lock` | Package renamed; the stand-in's dependencies added; hall's own `unicode-segmentation` dependency, moved from the yanked 1.13.1 to 1.14.0. |
 | `.gitignore` | Hall's docs let through herdr's `/docs/*` rule. |
 | `.cargo/config.toml` | `RUST_TEST_THREADS=1`: herdr's tests share process-wide state and run upstream under nextest. |
 | `build.rs` | External-contributor cargo warning dropped. |
