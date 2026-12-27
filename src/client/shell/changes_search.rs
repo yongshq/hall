@@ -1,9 +1,9 @@
 //! hall: the Changes panel's search. `/` opens a query over the panel; the list keeps only the
 //! files whose path or changed lines (added and removed, never context) hold it, smartcase, a
 //! plain substring. The first `/` reads every listed file's diff once, off the UI thread (one
-//! `git diff` per part of a set, under the caps one file's diff has), and indexes the changed
-//! lines in memory; every key after that searches the index, never git. Names are searched at
-//! once, while the files are still being read.
+//! `git diff` per part of a set, and one more after each cut, under the caps one file's diff
+//! has), and indexes the changed lines in memory; every key after that searches the index,
+//! never git. Names are searched at once, while the files are still being read.
 //!
 //! A key searches between two frames when the lines it looks through are few (a query that
 //! extends the last one looks only through the files whose lines held that one); past that it
@@ -39,8 +39,12 @@ pub(crate) struct ChangesSearch {
     /// the list and come back.
     pending: HashSet<String>,
     /// By set key, how many of a set's files could not be read for the search (past what a
-    /// part reads in all, or a failed read): their names are searched, their lines are not.
+    /// part or the whole search keeps, or a failed read): their names are searched, their
+    /// lines are not.
     unsearched: HashMap<String, usize>,
+    /// By set key, how many of a set's files had their diff cut: only the lines before the cut
+    /// are searched.
+    partial: HashMap<String, usize>,
     /// The paths and the lines read, by set and place in it, as the panel lists them.
     corpus: Arc<SearchCorpus>,
     /// Counts the corpus's changes, so hits of an older one are not narrowed from.
@@ -54,8 +58,11 @@ pub(crate) struct ChangesSearch {
     shown_for: Option<String>,
     /// The last whole search's query, corpus and hits: a query extending it narrows from them.
     found: Option<(String, u64, Arc<SearchHits>)>,
-    /// The latest search's generation, shared with the one running off the UI thread.
+    /// The latest search's generation, shared with the one running off the UI thread. It only
+    /// grows, the panel hiding included, so a result queued before never passes for a newer one.
     latest: Arc<AtomicU64>,
+    /// The latest read of the sets' files, shared with the one running: one overtaken stops.
+    index_latest: Arc<AtomicU64>,
     /// A search runs off the UI thread; the hits shown are the last ones.
     pub(crate) searching: bool,
     /// The search to run off the UI thread, for the client loop to take.
@@ -101,6 +108,12 @@ impl ChangesSearch {
     /// The search queued to run off the UI thread.
     pub(crate) fn take_request(&mut self) -> Option<ChangesSearchRequest> {
         self.request.take()
+    }
+
+    /// A read of the sets' files still running stops: the panel hid, or a scan started whose
+    /// sets will be read again.
+    pub(crate) fn stop_index(&mut self) {
+        self.index_latest.fetch_add(1, Ordering::Relaxed);
     }
 
     fn set_index(&mut self, set: usize, file: usize, index: Option<FileIndex>) {
@@ -329,32 +342,39 @@ impl ClientChangesPanel {
         search.indexed_for = None;
         search.pending.clear();
         search.unsearched.clear();
+        search.partial.clear();
         search.current = search
             .current
             .and_then(|(set, file, line)| moved.get(&(set, file)).map(|&(s, f)| (s, f, line)));
     }
 
     /// How many files' lines the search does not look through: those of a set not read (past
-    /// what a part reads in all, or a failed read) and those past a set's cap, not listed.
+    /// what a part or the whole search keeps, or a failed read) and those past a set's cap, not
+    /// listed.
     pub(crate) fn unsearched(&self) -> usize {
         self.search.unsearched.values().sum::<usize>()
             + self.sets.iter().map(|set| set.more_files).sum::<usize>()
     }
 
-    /// Counts a set's files whose lines could not be read: no diff read, or one that failed.
+    /// How many files' lines the search looks through only in part: their diff was cut, and
+    /// the lines past the cut are not searched.
+    pub(crate) fn searched_in_part(&self) -> usize {
+        self.search.partial.values().sum()
+    }
+
+    /// Counts a set's files whose lines could not be read (no diff read, or one that failed)
+    /// and those whose diff was cut.
     fn count_unsearched(&mut self, set_index: usize) {
         let set = &self.sets[set_index];
-        let count = set
-            .files
-            .iter()
-            .filter(|file| file.special.is_none())
-            .filter(|file| {
-                self.diffs
-                    .get(&diff_key(set, file))
-                    .is_none_or(|diff| diff.error.is_some())
-            })
-            .count();
-        self.search.unsearched.insert(set.key.clone(), count);
+        let (mut unsearched, mut partial) = (0, 0);
+        for file in set.files.iter().filter(|file| file.special.is_none()) {
+            match self.diffs.get(&diff_key(set, file)) {
+                Some(diff) if diff.error.is_none() => partial += usize::from(diff.truncated),
+                _ => unsearched += 1,
+            }
+        }
+        self.search.unsearched.insert(set.key.clone(), unsearched);
+        self.search.partial.insert(set.key.clone(), partial);
     }
 
     /// The files to read for the search, once per scan, while the search is open and no scan
@@ -371,6 +391,8 @@ impl ClientChangesPanel {
         self.ensure_corpus();
         let mut sets = Vec::new();
         let mut read_all = Vec::new();
+        // The lines of the diffs read already count against what the search keeps in all.
+        let mut kept = 0;
         for (set_index, set) in self.sets.iter().enumerate() {
             let mut commits = Vec::new();
             let mut copy = Vec::new();
@@ -378,6 +400,7 @@ impl ClientChangesPanel {
                 let corpus = Arc::make_mut(&mut self.search.corpus);
                 let slot = &mut corpus.index[set_index][file_index];
                 if let Some(read) = self.diffs.get(&diff_key(set, file)) {
+                    kept += changes::diff_bytes(read);
                     *slot = Some(Arc::new(FileIndex::new(read)));
                 } else if file.special.is_some() {
                     *slot = None;
@@ -410,8 +433,13 @@ impl ClientChangesPanel {
         self.search.version += 1;
         self.search.indexed_for = Some(self.generation);
         self.search.pending = sets.iter().map(|set| set.set_key.clone()).collect();
+        // A read still running, of the sets before, stops: this one takes its place.
+        let ticket = self.search.index_latest.fetch_add(1, Ordering::Relaxed) + 1;
         (!sets.is_empty()).then_some(ChangesIndexRequest {
             generation: self.generation,
+            ticket,
+            latest: Arc::clone(&self.search.index_latest),
+            budget: changes::MAX_INDEX_BYTES.saturating_sub(kept),
             sets,
         })
     }
@@ -571,9 +599,15 @@ impl ClientChangesPanel {
 
     /// Drops the diffs read and the search with them, as the panel hides.
     pub(crate) fn forget_search(&mut self) {
-        // A search still running stops.
+        // A search or a read still running stops. The counters are kept, never started again
+        // from naught, so a result sent before the panel hid never matches a newer search.
         self.search.latest.fetch_add(1, Ordering::Relaxed);
-        self.search = ChangesSearch::default();
+        self.search.stop_index();
+        self.search = ChangesSearch {
+            latest: Arc::clone(&self.search.latest),
+            index_latest: Arc::clone(&self.search.index_latest),
+            ..ChangesSearch::default()
+        };
         self.diffs.clear();
         self.diff_layout.take();
         self.diff_target = None;

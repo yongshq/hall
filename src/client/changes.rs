@@ -29,9 +29,16 @@ pub(crate) const MAX_DIFF_LINES: usize = 20_000;
 const MAX_LIST_BYTES: usize = 16 << 20;
 /// The largest untracked file shown line by line; a larger one is listed, its body not read.
 const MAX_UNTRACKED_BYTES: u64 = 1 << 20;
-/// The most bytes one part of a set (its commits, or its copy) reads for the search in all:
-/// its `git diff`, the files read alone after that diff's cut, and its untracked files.
+/// One part of a set (its commits, or its copy) keeps at most 32 MB of changed lines for the
+/// search, its tracked and its untracked files' together: past it, no more is read. This
+/// bounds what is kept, not what git prints, which is cut at each diff's cap.
 const MAX_PART_BYTES: usize = 8 * MAX_DIFF_BYTES;
+/// Every set together keeps at most 128 MB of changed lines for the search: past it, no more
+/// is read, and a set not read has only its files' names searched.
+pub(crate) const MAX_INDEX_BYTES: usize = 4 * MAX_PART_BYTES;
+/// The most bytes of paths one `git diff` of a part's files is given, far under what a
+/// command line may hold.
+const MAX_PATHSPEC_BYTES: usize = 64 << 10;
 
 /// What one scan looks at, built on the UI thread from the listing and the panes.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -224,9 +231,17 @@ pub(crate) struct ChangesDiffRequest {
 
 /// A request to read every listed file's diff of the sets at once, for the panel's search: one
 /// `git diff` per part of a set, the files a part lists that are already read left out.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct ChangesIndexRequest {
+    /// The scan whose sets these are.
     pub(crate) generation: u64,
+    /// This read's own number: it stops once `latest` has moved past it (the panel hid, a scan
+    /// started, or a newer read was asked for).
+    pub(crate) ticket: u64,
+    pub(crate) latest: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// The bytes of diff lines the sets may keep in all: what the search keeps less what it
+    /// holds already.
+    pub(crate) budget: usize,
     pub(crate) sets: Vec<IndexSetRequest>,
 }
 
@@ -247,106 +262,200 @@ pub(crate) struct IndexedFile {
     pub(crate) index: FileIndex,
 }
 
+/// Work for a thread of its own that runs it one piece after another: only the latest piece
+/// waits, a newer one taking its place, so asking fast never piles up threads or runs.
+struct LatestOnly<T> {
+    next: Option<T>,
+    /// The thread runs.
+    running: bool,
+    /// How many threads were started, for the tests.
+    #[cfg(test)]
+    started: usize,
+}
+
+impl<T> LatestOnly<T> {
+    const fn new() -> Self {
+        Self {
+            next: None,
+            running: false,
+            #[cfg(test)]
+            started: 0,
+        }
+    }
+}
+
+fn lock<T>(queue: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    queue
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Queues `work` for `queue`'s thread, in place of any still waiting, and starts that thread
+/// when none runs. The thread runs the latest piece queued until none is left. The hand-over
+/// is under the one lock, so a piece queued as the thread finds the queue empty starts a
+/// thread of its own and is never lost.
+fn run_latest<T: Send + 'static>(
+    queue: &'static std::sync::Mutex<LatestOnly<T>>,
+    name: &str,
+    work: T,
+    run: fn(T),
+) {
+    let mut slot = lock(queue);
+    slot.next = Some(work);
+    if slot.running {
+        return;
+    }
+    slot.running = true;
+    let spawned = std::thread::Builder::new()
+        .name(name.into())
+        .spawn(move || loop {
+            let next = {
+                let mut slot = lock(queue);
+                let next = slot.next.take();
+                slot.running = next.is_some();
+                next
+            };
+            let Some(work) = next else {
+                return;
+            };
+            run(work);
+        });
+    match spawned {
+        #[cfg(test)]
+        Ok(_) => slot.started += 1,
+        #[cfg(not(test))]
+        Ok(_) => {}
+        Err(_) => {
+            slot.running = false;
+            slot.next = None;
+        }
+    }
+}
+
+type IndexWork = (
+    ChangesIndexRequest,
+    tokio::sync::mpsc::Sender<ClientLoopEvent>,
+);
+
+static INDEX_QUEUE: std::sync::Mutex<LatestOnly<IndexWork>> =
+    std::sync::Mutex::new(LatestOnly::new());
+
 /// Reads the sets' diffs on a thread of its own, one set after another, and sends each set's
-/// files to the client loop as it is read, so the search fills in set by set.
+/// files to the client loop as it is read, so the search fills in set by set. One thread reads
+/// for the search: a read asked for while another runs waits for it, and the one running,
+/// overtaken, stops at its next `git diff`, so two never read the same sets side by side.
 pub(crate) fn spawn_index(
     request: ChangesIndexRequest,
     event_tx: tokio::sync::mpsc::Sender<ClientLoopEvent>,
 ) {
-    std::thread::spawn(move || {
-        for set in request.sets {
-            let files = index_set(&set);
-            let sent = event_tx.blocking_send(ClientLoopEvent::ChangesIndexed {
-                generation: request.generation,
-                set_key: set.set_key,
-                files,
+    run_latest(
+        &INDEX_QUEUE,
+        "hall-changes-index",
+        (request, event_tx),
+        |(request, event_tx)| {
+            let generation = request.generation;
+            run_index(&request, &mut |set_key, files| {
+                event_tx
+                    .blocking_send(ClientLoopEvent::ChangesIndexed {
+                        generation,
+                        set_key: set_key.to_owned(),
+                        files,
+                    })
+                    .is_ok()
             });
-            if sent.is_err() {
-                return;
-            }
-        }
-    });
+        },
+    );
 }
 
-/// Every file of a set's parts that could be read, its diff and its index.
+/// Reads each set of the request, within its budget, and hands its files to `send`, set by
+/// set, until `send` says no one listens or the read is overtaken. A set read once the budget
+/// is spent is sent with no file, so its files' names alone are searched.
+fn run_index(request: &ChangesIndexRequest, send: &mut dyn FnMut(&str, Vec<IndexedFile>) -> bool) {
+    let cancelled = || request.latest.load(std::sync::atomic::Ordering::Relaxed) != request.ticket;
+    let mut left = request.budget;
+    for set in &request.sets {
+        if cancelled() {
+            return;
+        }
+        let files = index_set_within(set, &mut left, &cancelled);
+        if cancelled() || !send(&set.set_key, files) {
+            return;
+        }
+    }
+}
+
+/// Every file of a set's parts that could be read, its diff and its index, with no budget
+/// but what one part keeps.
+#[cfg(test)]
 pub(crate) fn index_set(set: &IndexSetRequest) -> Vec<IndexedFile> {
-    set.parts
-        .iter()
-        .flat_map(|(source, files)| read_part(source, files))
-        .map(|(file, diff)| IndexedFile {
+    let mut left = MAX_INDEX_BYTES;
+    index_set_within(set, &mut left, &|| false)
+}
+
+/// Every file of a set's parts that could be read within `left` bytes of diff lines, which
+/// it takes what it kept from; each part keeps at most `MAX_PART_BYTES` of them.
+fn index_set_within(
+    set: &IndexSetRequest,
+    left: &mut usize,
+    cancelled: &dyn Fn() -> bool,
+) -> Vec<IndexedFile> {
+    let mut indexed = Vec::new();
+    for (source, files) in &set.parts {
+        let budget = (*left).min(MAX_PART_BYTES);
+        let (read, spent) = read_part(source, files, budget, MAX_PATHSPEC_BYTES, cancelled);
+        *left = left.saturating_sub(spent);
+        indexed.extend(read.into_iter().map(|(file, diff)| IndexedFile {
             path: file.path.clone(),
             uncommitted: file.uncommitted,
             index: FileIndex::new(&diff),
             diff,
-        })
-        .collect()
+        }));
+    }
+    indexed
 }
 
-/// The diffs of a part's files: its tracked files' from one `git diff` of the whole part, cut at
-/// the bytes one file's diff may have, split at each file's header. When that diff is cut, each
-/// file it did not show whole is read alone, under its own cap, as the preview reads it. Then
-/// its untracked files are read from disk, each at most as much as one is shown. A part reads
-/// no more than `MAX_PART_BYTES` in all: a file past that is left out, its name still searched,
-/// and the panel counts it as not searched.
+/// The diffs of a part's files, and the bytes of their lines. Its tracked files are read by
+/// `git diff`, as many files to one as `chunk` bytes of paths take, each cut at the bytes one
+/// file's diff may have and split at each file's header. When one is cut, the file the cut fell
+/// in is read alone, under its own cap, as the preview reads it, and the files it had not
+/// reached go to the next `git diff`. Then its untracked files are read from disk, each at most
+/// as much as one is shown. Once its lines hold `budget` bytes, nothing more is read (it can
+/// pass that by one diff's cap): a file left out has its name still searched, and the panel
+/// counts it as not searched. `cancelled` is asked before each read.
 fn read_part<'a>(
     source: &ChangeSource,
     files: &'a [ChangedFile],
-) -> Vec<(&'a ChangedFile, FileDiff)> {
+    budget: usize,
+    chunk: usize,
+    cancelled: &dyn Fn() -> bool,
+) -> (Vec<(&'a ChangedFile, FileDiff)>, usize) {
     let mut read = Vec::new();
     let mut spent = 0;
-    let tracked: Vec<&ChangedFile> = files.iter().filter(|file| !file.untracked).collect();
-    if !tracked.is_empty() {
-        let headers: std::collections::HashMap<String, usize> = tracked
-            .iter()
-            .enumerate()
-            .map(|(at, file)| (diff_header(file), at))
-            .collect();
-        let range = source.range();
-        // The prefixes are pinned, so each section's header is the one `diff_header` builds
-        // whatever `diff.noprefix`, `diff.mnemonicPrefix` or `diff.srcPrefix` say.
-        if let Ok((out, truncated)) = git_capped(
-            source.dir(),
-            &[
-                "diff",
-                "-M",
-                "--src-prefix=a/",
-                "--dst-prefix=b/",
-                range.as_str(),
-                "--",
-            ],
-            MAX_DIFF_BYTES,
-        ) {
-            spent += out.len();
-            let text = String::from_utf8_lossy(&out);
-            let sections = split_patch(&text);
-            let last = sections.len().saturating_sub(1);
-            let mut whole = vec![false; tracked.len()];
-            for (at, (header, body)) in sections.into_iter().enumerate() {
-                let Some(&file) = headers.get(header) else {
-                    continue;
-                };
-                // The section the cut fell in is read again alone, below.
-                if truncated && at == last {
-                    continue;
-                }
-                whole[file] = true;
-                read.push((tracked[file], parse_unified_diff(body)));
-            }
-            if truncated {
-                for (&file, _) in tracked.iter().zip(&whole).filter(|(_, whole)| !**whole) {
-                    if spent >= MAX_PART_BYTES {
-                        break;
-                    }
-                    let diff = tracked_diff(source, file);
-                    spent += diff_bytes(&diff);
-                    read.push((file, diff));
-                }
+    let mut rest: Vec<&ChangedFile> = files.iter().filter(|file| !file.untracked).collect();
+    while !rest.is_empty() && spent < budget && !cancelled() {
+        let take = paths_fitting(&rest, chunk);
+        let batch: Vec<&ChangedFile> = rest.drain(..take).collect();
+        let Some(diffed) = diff_files(source, &batch) else {
+            continue;
+        };
+        for (file, diff) in diffed.whole {
+            spent += diff_bytes(&diff);
+            read.push((file, diff));
+        }
+        if let Some(file) = diffed.cut {
+            if spent < budget && !cancelled() {
+                let diff = tracked_diff(source, file);
+                spent += diff_bytes(&diff);
+                read.push((file, diff));
             }
         }
+        let mut after = diffed.after;
+        after.append(&mut rest);
+        rest = after;
     }
     if let ChangeSource::Worktree { root, .. } = source {
         for file in files.iter().filter(|file| file.untracked) {
-            if spent >= MAX_PART_BYTES {
+            if spent >= budget || cancelled() {
                 break;
             }
             let diff = untracked_diff(&root.join(&file.path));
@@ -354,11 +463,98 @@ fn read_part<'a>(
             read.push((file, diff));
         }
     }
-    read
+    (read, spent)
+}
+
+/// How many of `files`, from the first, one `git diff` takes: as many as `chunk` bytes of
+/// their paths (and the paths they were renamed from) hold, and at least one.
+fn paths_fitting(files: &[&ChangedFile], chunk: usize) -> usize {
+    let mut bytes = 0;
+    let fitting = files
+        .iter()
+        .take_while(|file| {
+            bytes += pathspecs(file).map(|spec| spec.len() + 1).sum::<usize>();
+            bytes <= chunk
+        })
+        .count();
+    fitting.max(1)
+}
+
+/// The paths `git diff` is given for a file: the one it was renamed from, then its own, each
+/// taken literally, never as a pattern.
+fn pathspecs(file: &ChangedFile) -> impl Iterator<Item = String> + '_ {
+    file.old_path
+        .iter()
+        .chain(std::iter::once(&file.path))
+        .map(|path| format!(":(literal){path}"))
+}
+
+/// What one `git diff` of some of a part's files gave.
+struct Diffed<'a> {
+    /// The files it showed whole.
+    whole: Vec<(&'a ChangedFile, FileDiff)>,
+    /// The file its cut fell in.
+    cut: Option<&'a ChangedFile>,
+    /// The files after its cut, which it did not reach.
+    after: Vec<&'a ChangedFile>,
+}
+
+/// One `git diff` of `files`, cut at one file's cap; none when git failed.
+fn diff_files<'a>(source: &ChangeSource, files: &[&'a ChangedFile]) -> Option<Diffed<'a>> {
+    let headers: std::collections::HashMap<String, usize> = files
+        .iter()
+        .enumerate()
+        .map(|(at, file)| (diff_header(file), at))
+        .collect();
+    let range = source.range();
+    let specs: Vec<String> = files.iter().flat_map(|file| pathspecs(file)).collect();
+    // The prefixes are pinned, so each section's header is the one `diff_header` builds
+    // whatever `diff.noprefix`, `diff.mnemonicPrefix` or `diff.srcPrefix` say.
+    let mut args = vec![
+        "diff",
+        "-M",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+        range.as_str(),
+        "--",
+    ];
+    args.extend(specs.iter().map(String::as_str));
+    let (out, truncated) = git_capped(source.dir(), &args, MAX_DIFF_BYTES).ok()?;
+    let text = String::from_utf8_lossy(&out);
+    let sections = split_patch(&text);
+    let last = sections.len().saturating_sub(1);
+    let mut seen = vec![false; files.len()];
+    let mut diffed = Diffed {
+        whole: Vec::new(),
+        cut: None,
+        after: Vec::new(),
+    };
+    for (at, (header, body)) in sections.into_iter().enumerate() {
+        let Some(&file) = headers.get(header) else {
+            continue;
+        };
+        seen[file] = true;
+        // The section the cut fell in is read again alone.
+        if truncated && at == last {
+            diffed.cut = Some(files[file]);
+            continue;
+        }
+        diffed.whole.push((files[file], parse_unified_diff(body)));
+    }
+    // A cut diff that showed none of its files is given up, so the next one reaches further.
+    if truncated && seen.contains(&true) {
+        diffed.after = files
+            .iter()
+            .zip(&seen)
+            .filter(|(_, seen)| !**seen)
+            .map(|(&file, _)| file)
+            .collect();
+    }
+    Some(diffed)
 }
 
 /// About the bytes a diff's lines hold.
-fn diff_bytes(diff: &FileDiff) -> usize {
+pub(crate) fn diff_bytes(diff: &FileDiff) -> usize {
     diff.lines.iter().map(|line| line.text.len() + 1).sum()
 }
 
@@ -643,21 +839,13 @@ pub(crate) struct ChangesSearchRequest {
     pub(crate) narrow: Option<std::sync::Arc<SearchHits>>,
 }
 
-/// The searches waiting for the one thread that runs them: only the latest waits, and whether
-/// that thread is running.
-#[derive(Default)]
-struct SearchQueue {
-    next: Option<(
-        ChangesSearchRequest,
-        tokio::sync::mpsc::Sender<ClientLoopEvent>,
-    )>,
-    running: bool,
-}
+type SearchWork = (
+    ChangesSearchRequest,
+    tokio::sync::mpsc::Sender<ClientLoopEvent>,
+);
 
-static SEARCH_QUEUE: std::sync::Mutex<SearchQueue> = std::sync::Mutex::new(SearchQueue {
-    next: None,
-    running: false,
-});
+static SEARCH_QUEUE: std::sync::Mutex<LatestOnly<SearchWork>> =
+    std::sync::Mutex::new(LatestOnly::new());
 
 /// Runs a search off the UI thread and sends its hits to the client loop, unless a newer
 /// search took its place meanwhile. One thread runs the searches, one after another: a search
@@ -667,39 +855,12 @@ pub(crate) fn spawn_search(
     request: ChangesSearchRequest,
     event_tx: tokio::sync::mpsc::Sender<ClientLoopEvent>,
 ) {
-    let mut queue = SEARCH_QUEUE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    queue.next = Some((request, event_tx));
-    if queue.running {
-        return;
-    }
-    queue.running = true;
-    let spawned = std::thread::Builder::new()
-        .name("hall-changes-search".into())
-        .spawn(run_searches);
-    if spawned.is_err() {
-        queue.running = false;
-        queue.next = None;
-    }
-}
-
-/// The search thread: the latest search queued, until none is left.
-fn run_searches() {
-    loop {
-        let next = {
-            let mut queue = SEARCH_QUEUE
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let next = queue.next.take();
-            queue.running = next.is_some();
-            next
-        };
-        let Some((request, event_tx)) = next else {
-            return;
-        };
-        run_search(&request, &event_tx);
-    }
+    run_latest(
+        &SEARCH_QUEUE,
+        "hall-changes-search",
+        (request, event_tx),
+        |(request, event_tx)| run_search(&request, &event_tx),
+    );
 }
 
 fn run_search(
@@ -1352,6 +1513,12 @@ fn git_command(dir: &Path, args: &[&str]) -> std::process::Command {
     command
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many git commands this thread ran, for the tests.
+    static GIT_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     git_capped(dir, args, MAX_LIST_BYTES).map(|(out, _)| out)
 }
@@ -1359,6 +1526,8 @@ fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
 /// Runs a git command and reads at most `cap` bytes of what it prints; true when it printed
 /// more, in which case it is killed rather than read to its end.
 fn git_capped(dir: &Path, args: &[&str], cap: usize) -> Result<(Vec<u8>, bool), String> {
+    #[cfg(test)]
+    GIT_RUNS.with(|runs| runs.set(runs.get() + 1));
     let mut child = git_command(dir, args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -2640,14 +2809,23 @@ mod tests {
             paths: vec![(0..2000).map(|n| (format!("f{n}.rs"), None)).collect()],
             index: vec![vec![None; 2000]],
         });
-        let latest = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-        let (event_tx, mut events) = tokio::sync::mpsc::channel(16);
+        // The loop's channel is full, so the thread, once its first search is done, waits to
+        // send it, still running, while the others are queued behind it.
+        let (event_tx, mut events) = tokio::sync::mpsc::channel(1);
+        event_tx
+            .try_send(ClientLoopEvent::ChangesSearched {
+                generation: 0,
+                hits: Box::default(),
+                matched: 0,
+            })
+            .unwrap();
+        let started = lock(&SEARCH_QUEUE).started;
         for generation in 1..=5 {
-            latest.store(generation, std::sync::atomic::Ordering::Relaxed);
+            // Each its own latest, so none is overtaken: only the queue keeps one from running.
             spawn_search(
                 ChangesSearchRequest {
                     generation,
-                    latest: std::sync::Arc::clone(&latest),
+                    latest: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(generation)),
                     corpus: std::sync::Arc::clone(&corpus),
                     needle: Needle::new("f1").unwrap(),
                     narrow: None,
@@ -2655,6 +2833,11 @@ mod tests {
                 event_tx.clone(),
             );
         }
+        assert_eq!(
+            lock(&SEARCH_QUEUE).started - started,
+            1,
+            "one thread for five searches"
+        );
         drop(event_tx);
         // Every sender goes once the thread has nothing left to run, so this ends.
         let mut answered = Vec::new();
@@ -2668,6 +2851,173 @@ mod tests {
                 answered.push((generation, matched));
             }
         }
-        assert_eq!(answered, vec![(5, 1111)]);
+        // The first may run before the next is queued in its place; those queued behind a
+        // running one never run but the latest.
+        answered.retain(|&(generation, _)| generation != 1);
+        assert_eq!(
+            answered,
+            vec![(0, 0), (5, 1111)],
+            "only the latest of those queued behind a running search"
+        );
+        assert_eq!(lock(&SEARCH_QUEUE).started - started, 1);
+    }
+
+    /// How many git commands `read` runs on this thread.
+    fn git_runs<T>(read: impl FnOnce() -> T) -> (T, usize) {
+        let before = GIT_RUNS.with(std::cell::Cell::get);
+        let out = read();
+        (out, GIT_RUNS.with(std::cell::Cell::get) - before)
+    }
+
+    /// Text past one diff's cap.
+    fn big_text() -> String {
+        let big: String = (0..300_000).map(|n| format!("big line {n:>9}\n")).collect();
+        assert!(big.len() > MAX_DIFF_BYTES);
+        big
+    }
+
+    #[test]
+    fn the_files_after_a_cut_are_read_by_one_git_diff_and_a_second_cut_by_another() {
+        let base = fixture("after-cut");
+        let repo = repo(&base.0);
+        // Small changes before the second cut, and one after it.
+        let small: Vec<String> = (0..30)
+            .map(|n| format!("f{n:02}.txt"))
+            .chain(["z_after.txt".to_owned()])
+            .collect();
+        for path in small
+            .iter()
+            .map(String::as_str)
+            .chain(["a_big.txt", "m_big.txt"])
+        {
+            write(&repo, path, b"plain\n");
+        }
+        run(&repo, &["add", "."]);
+        run(&repo, &["commit", "--quiet", "-m", "more"]);
+        // Two changes past one diff's cap: the first in path order, the other among the rest.
+        let big = big_text();
+        write(&repo, "a_big.txt", big.as_bytes());
+        write(&repo, "m_big.txt", big.as_bytes());
+        for path in &small {
+            write(&repo, path, b"plain\nneedle\n");
+        }
+        let sets = scan(&ChangesScanRequest {
+            folders: vec![repo.clone()],
+            ..ChangesScanRequest::default()
+        });
+        let set = &sets[0];
+        let (read, runs) = git_runs(|| index_set(&index_request_of(set)));
+        let mut expected: Vec<_> = small
+            .iter()
+            .map(|path| (path.clone(), false, 1))
+            .chain([
+                ("a_big.txt".to_owned(), false, 0),
+                ("m_big.txt".to_owned(), false, 0),
+            ])
+            .collect();
+        expected.sort();
+        assert_eq!(needles(&read), expected, "every file is read");
+        // One diff cut in a_big.txt, a_big.txt alone, one diff of the rest cut in m_big.txt,
+        // m_big.txt alone, one diff of the rest: never a git diff for each file.
+        assert_eq!(runs, 5);
+        // A diff of a few files at a time reads them all too.
+        let files: Vec<ChangedFile> = set.files.clone();
+        let ((read, _), runs) =
+            git_runs(|| read_part(&set.source, &files, usize::MAX, 1, &|| false));
+        assert_eq!(read.len(), files.len());
+        assert_eq!(runs, files.len() + 2, "one a file, and each cut file again");
+    }
+
+    #[test]
+    fn an_overtaken_read_stops_before_its_next_git_diff() {
+        let base = fixture("read-cancel");
+        let other = fixture("read-cancel-other");
+        let other = repo(&other.0);
+        let repo = repo(&base.0);
+        write(&repo, "src/lib.rs", b"one\nneedle\n");
+        write(&other, "src/lib.rs", b"one\nneedle\n");
+        let sets = scan(&ChangesScanRequest {
+            folders: vec![repo.clone(), other.clone()],
+            ..ChangesScanRequest::default()
+        });
+        assert_eq!(sets.len(), 2);
+        let latest = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1));
+        let request = ChangesIndexRequest {
+            generation: 9,
+            ticket: 1,
+            latest: std::sync::Arc::clone(&latest),
+            budget: MAX_INDEX_BYTES,
+            sets: sets.iter().map(index_request_of).collect(),
+        };
+        // A newer read is asked for as the first set's files are sent.
+        let mut sent = Vec::new();
+        let (_, runs) = git_runs(|| {
+            run_index(&request, &mut |key, files| {
+                sent.push((key.to_owned(), files.len()));
+                latest.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                true
+            })
+        });
+        assert_eq!(sent, vec![(sets[0].key.clone(), 1)]);
+        assert_eq!(runs, 1, "the second set is never diffed");
+        // Overtaken before it starts, a read runs no git at all.
+        let ((read, spent), runs) = git_runs(|| {
+            read_part(
+                &sets[0].source,
+                &sets[0].files,
+                usize::MAX,
+                MAX_PATHSPEC_BYTES,
+                &|| true,
+            )
+        });
+        assert!(read.is_empty());
+        assert_eq!((spent, runs), (0, 0));
+    }
+
+    #[test]
+    fn the_sets_keep_one_budget_of_lines_between_them() {
+        let base = fixture("budget");
+        let other = fixture("budget-other");
+        let other = repo(&other.0);
+        let repo = repo(&base.0);
+        write(&repo, "src/lib.rs", b"one\nneedle\n");
+        write(&other, "src/lib.rs", b"one\nneedle\n");
+        let sets = scan(&ChangesScanRequest {
+            folders: vec![repo.clone(), other.clone()],
+            ..ChangesScanRequest::default()
+        });
+        let request = |budget| ChangesIndexRequest {
+            generation: 9,
+            ticket: 1,
+            latest: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1)),
+            budget,
+            sets: sets.iter().map(index_request_of).collect(),
+        };
+        let read = |budget| {
+            let mut sent = Vec::new();
+            run_index(&request(budget), &mut |key, files| {
+                sent.push((key.to_owned(), needles(&files)));
+                true
+            });
+            sent
+        };
+        let found = vec![("src/lib.rs".to_owned(), false, 1)];
+        assert_eq!(
+            read(MAX_INDEX_BYTES),
+            vec![
+                (sets[0].key.clone(), found.clone()),
+                (sets[1].key.clone(), found.clone()),
+            ]
+        );
+        // The first set's lines spend the budget: the second is sent with nothing read, so
+        // the panel counts its files as not searched.
+        assert_eq!(
+            read(1),
+            vec![
+                (sets[0].key.clone(), found),
+                (sets[1].key.clone(), Vec::new())
+            ]
+        );
+        assert_eq!(MAX_INDEX_BYTES, 128 << 20);
     }
 }

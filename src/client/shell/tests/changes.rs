@@ -1229,6 +1229,21 @@ fn changes_frame_inside_one_very_long_line() {
 /// A diff of one added line per text, in the first set's first file, opened with the preview
 /// focused.
 fn diff_focused(texts: Vec<String>) -> ClientShellState {
+    let (mut state, generation) = opened_with(sets());
+    state.receive_changes_diff(
+        generation,
+        "errand:ansel-fix",
+        "src/lib.rs",
+        false,
+        added_diff(texts),
+    );
+    press(&mut state, b"\r");
+    assert_eq!(changes_of(&state).focus, ChangesFocus::Preview);
+    state
+}
+
+/// A diff of one added line per text.
+fn added_diff(texts: Vec<String>) -> FileDiff {
     let mut diff = FileDiff {
         lines: vec![DiffLine {
             kind: DiffLineKind::Hunk,
@@ -1246,11 +1261,7 @@ fn diff_focused(texts: Vec<String>) -> ClientShellState {
             text,
         });
     }
-    let (mut state, generation) = opened_with(sets());
-    state.receive_changes_diff(generation, "errand:ansel-fix", "src/lib.rs", false, diff);
-    press(&mut state, b"\r");
-    assert_eq!(changes_of(&state).focus, ChangesFocus::Preview);
-    state
+    diff
 }
 
 /// The first word of a `many.txt` line on the preview's top row.
@@ -1806,6 +1817,12 @@ fn slash_reads_each_set_once_leaving_out_the_diffs_already_read() {
         ],
         "one git diff per part, the file read already left out"
     );
+    // The lines of the file read already count against what the search keeps in all.
+    assert_eq!(
+        request.budget,
+        crate::client::changes::MAX_INDEX_BYTES
+            - crate::client::changes::diff_bytes(&search_diff("src/lib.rs", false))
+    );
     // Typing, a second /, Enter and Esc never read git again.
     for keys in [b"n".as_slice(), b"e", b"\r", b"/", b"\x7f", b"\x1b", b"/"] {
         let outcome = press(&mut state, keys);
@@ -2347,4 +2364,123 @@ fn files_whose_lines_could_not_be_read_are_counted_under_the_filter() {
     typed(&mut state, "needle");
     let panel = panel_text(&mut state);
     assert!(!panel.contains("not searched"), "{panel}");
+}
+
+#[test]
+fn files_whose_diff_was_cut_are_counted_as_searched_only_in_part() {
+    let (mut state, request) = searching();
+    // The reader cuts index.html's diff and leaves search/page.css out.
+    let answer = |state: &mut ClientShellState, leave_out: Option<&str>| {
+        for set in &request.sets {
+            let files = set
+                .parts
+                .iter()
+                .flat_map(|(_, files)| files)
+                .filter(|file| Some(file.path.as_str()) != leave_out)
+                .map(|file| {
+                    let mut diff = search_diff(&file.path, file.uncommitted);
+                    diff.truncated = file.path == "index.html";
+                    crate::client::changes::IndexedFile {
+                        path: file.path.clone(),
+                        uncommitted: file.uncommitted,
+                        index: crate::client::changes::FileIndex::new(&diff),
+                        diff,
+                    }
+                })
+                .collect();
+            state.receive_changes_index(request.generation, &set.set_key, files);
+        }
+    };
+    answer(&mut state, Some("search/page.css"));
+    typed(&mut state, "needle");
+    let panel = panel_text(&mut state);
+    let lines: Vec<&str> = panel.lines().collect();
+    assert!(
+        lines[2].contains("content of 1 file not searched"),
+        "under the query line:\n{panel}"
+    );
+    assert!(
+        lines[3].contains("content of 1 file searched in part"),
+        "under the query line:\n{panel}"
+    );
+    // Every file read, the cut one alone is named.
+    answer(&mut state, None);
+    let panel = panel_text(&mut state);
+    let lines: Vec<&str> = panel.lines().collect();
+    assert!(
+        lines[2].contains("content of 1 file searched in part"),
+        "under the query line:\n{panel}"
+    );
+    assert!(!panel.contains("not searched"), "{panel}");
+}
+
+#[test]
+fn hiding_the_panel_or_a_new_scan_stops_the_read_for_the_search() {
+    let (mut state, request) = searching();
+    let running = |request: &crate::client::changes::ChangesIndexRequest| {
+        request.latest.load(std::sync::atomic::Ordering::Relaxed) == request.ticket
+    };
+    assert!(running(&request));
+    typed(&mut state, "needle");
+    press(&mut state, b"\r");
+    // `r`: the sets are scanned again, and the read of the sets before stops at once.
+    let refresh = press(&mut state, b"r");
+    assert!(!running(&request), "a scan stops the read before it");
+    let scan = answer_pane_list(&mut state, &refresh, &[]);
+    state.receive_changes_scan(scan.generation, search_sets());
+    let again = state.take_changes_index().expect("the sets are read again");
+    assert!(running(&again));
+    // Hiding the panel stops the read too.
+    press(&mut state, CTRL_SHIFT_G);
+    assert!(!changes_of(&state).visible);
+    assert!(!running(&again), "hiding stops the read");
+}
+
+#[test]
+fn a_search_sent_before_the_panel_hid_never_lands_after_it_shows_again() {
+    let texts: Vec<String> = (0..40_000)
+        .map(|n| format!("line {n} of a long file with a word"))
+        .collect();
+    // Opens the preview on the long file, reads the rest as holding nothing, and types `w`:
+    // the search runs off the UI thread.
+    let search = |state: &mut ClientShellState| {
+        for request in index_requests(&press(state, b"/")) {
+            for set in &request.sets {
+                state.receive_changes_index(request.generation, &set.set_key, Vec::new());
+            }
+        }
+        search_request(&press(state, b"w")).expect("the search runs off the UI thread")
+    };
+    let mut state = diff_focused(texts.clone());
+    let before = search(&mut state);
+    // Hidden, then shown again, the panel reads git again and the same key searches again.
+    press(&mut state, b"\x1b");
+    press(&mut state, CTRL_SHIFT_G);
+    assert!(!changes_of(&state).visible);
+    let show = press(&mut state, CTRL_SHIFT_G);
+    assert!(changes_of(&state).visible);
+    let generation = answer_pane_list(&mut state, &show, &[]).generation;
+    state.receive_changes_scan(generation, sets());
+    state.receive_changes_diff(
+        generation,
+        "errand:ansel-fix",
+        "src/lib.rs",
+        false,
+        added_diff(texts),
+    );
+    let after = search(&mut state);
+    assert!(
+        after.generation > before.generation,
+        "the generations go on from before the hide: {} then {}",
+        before.generation,
+        after.generation
+    );
+    // The search from before the hide answers late: it is not taken for the new one.
+    let (hits, matched) =
+        crate::client::changes::search(&before.corpus, &before.needle, None, &|| false).unwrap();
+    assert_eq!(
+        state.receive_changes_search(before.generation, hits, matched),
+        (false, None)
+    );
+    assert!(changes_of(&state).search.searching);
 }

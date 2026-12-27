@@ -321,9 +321,9 @@ The Changes view becomes a panel on the right edge, full height beside the panes
 |---|---|
 | `Cargo.toml` | `memchr` (already in the tree) for the search over the changed lines. |
 | `Cargo.lock` | Hall's own `memchr` dependency. |
-| `src/client/mod.rs` | The loop takes the search's index (each set's files, read off the UI thread) and its results run off the UI thread, starts the index for an open search once a scan is in, and starts a search too big for a key on a thread of its own. |
+| `src/client/mod.rs` | The loop takes the search's index (each set's files, read off the UI thread) and its results run off the UI thread, starts the index for an open search once a scan is in, and hands a search too big for a key to the one shared search thread, whose latest-only slot keeps only the newest search waiting. |
 | `src/client/events.rs` | The `ChangesIndexed` and `ChangesSearched` loop events. |
-| `src/client/shell_runtime.rs` | The `ChangesIndex` and `ChangesSearch` shell actions run on threads of their own. |
+| `src/client/shell_runtime.rs` | The `ChangesIndex` and `ChangesSearch` shell actions go to one shared index thread and one shared search thread, each with a latest-only slot: a newer read or search takes the place of one still waiting, and the one running, overtaken, stops. |
 | `src/client/shell.rs` | The `changes_search` module. |
 | `src/client/shell/state.rs` | The `ChangesIndex` and `ChangesSearch` shell actions. |
 | `src/client/shell/input.rs` | Text and pastes go to the panel's query line while it has the keys. |
@@ -347,3 +347,11 @@ The search's review findings: content not read under a prefix config, the select
 | File | Change |
 |---|---|
 | `docs/next/website/src/content/docs/keyboard.mdx` | The panel's search: names show while a big search runs, a set's kept count, the word on files whose content is not searched, and a scan keeping the selected file. |
+
+## Changes search second repairs (2026-12-27)
+
+The second review's findings: files whose diff was cut counted as searched, a git process for each file after a part's cut, reads not stopped on a hide or a scan, a test that did not check the single search thread, the 32 MB wording, and memory with no total across sets.
+
+| File | Change |
+|---|---|
+| `docs/next/website/src/content/docs/keyboard.mdx` | The panel's search: a part keeps at most 32 MB of changed lines and every set together 128 MB; the word on files searched in part, up to their diff's cut; the files after a cut read in one more `git diff`; a hide or `r` stopping a read still running. |

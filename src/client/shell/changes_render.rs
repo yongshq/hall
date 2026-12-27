@@ -109,14 +109,27 @@ pub(crate) fn render_changes_panel(
         base.fg(p.overlay0),
     );
     let mut body = Rect::new(inner.x, inner.y + 2, inner.width, inner.height - 3);
-    // Under a filter, a word on the files whose lines it does not look through, right under
-    // the query line.
-    let unsearched = o.unsearched();
-    if o.filtering() && unsearched > 0 && body.height > 1 {
-        let text = format!(
-            " content of {unsearched} file{} not searched",
-            plural(unsearched)
-        );
+    // Under a filter, a word on the files whose lines it does not look through, and one on
+    // those it looks through only up to their diff's cut, right under the query line.
+    let (unsearched, partial) = (o.unsearched(), o.searched_in_part());
+    let notes = [
+        (unsearched > 0).then(|| {
+            format!(
+                " content of {unsearched} file{} not searched",
+                plural(unsearched)
+            )
+        }),
+        (partial > 0).then(|| {
+            format!(
+                " content of {partial} file{} searched in part",
+                plural(partial)
+            )
+        }),
+    ];
+    for text in notes.into_iter().flatten() {
+        if !o.filtering() || body.height <= 1 {
+            break;
+        }
         put_text(
             b,
             body.x,

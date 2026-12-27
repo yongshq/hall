@@ -344,6 +344,8 @@ impl ClientShellState {
         self.changes.scan_due = false;
         self.changes.generation = generation;
         self.changes.loading = true;
+        // A read for the search, of the sets before, is of no more use.
+        self.changes.search.stop_index();
         outcome.repaint = true;
         let local = self.active_endpoint_id == ClientEndpointId::Local;
         let pane_list =
