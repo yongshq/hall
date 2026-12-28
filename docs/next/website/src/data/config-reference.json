@@ -671,13 +671,13 @@
           "key": "keys.previous_tab_across_workspaces",
           "type": "keybinding",
           "default": "\"prefix+(\"",
-          "description": "Select the previous tab across workspaces, in the sidebar's order: from a workspace's first tab, the last tab of the workspace before it, round from the very first tab to the very last."
+          "description": "Select the previous tab across workspaces, in the sidebar's order (with the reeve tree, its rows' order, then a reeve workspace's tabs with no row): from a workspace's first tab, the last tab of the workspace before it, round from the very first tab to the very last."
         },
         {
           "key": "keys.next_tab_across_workspaces",
           "type": "keybinding",
           "default": "\"prefix+)\"",
-          "description": "Select the next tab across workspaces, in the sidebar's order: from a workspace's last tab, the first tab of the next workspace, round from the very last tab to the very first."
+          "description": "Select the next tab across workspaces, in the sidebar's order (with the reeve tree, its rows' order, then a reeve workspace's tabs with no row): from a workspace's last tab, the first tab of the next workspace, round from the very last tab to the very first."
         },
         {
           "key": "keys.move_tab_previous",

@@ -181,12 +181,93 @@ fn a_reeve_s_own_tab_comes_first_in_its_workspace() {
 
 #[test]
 fn a_tab_with_no_hand_row_is_still_walked() {
-    // A done hand gets no row in the tree, but its tab is still a tab of the workspace.
+    // A done hand gets no row in the tree, but its tab is still a tab of the workspace: it
+    // comes after the tabs of the workspace's rows, in tab-bar order.
     let mut listing = listing();
     super::reeve_tree::errand_mut(&mut listing, "ansel-fix").hand_state =
         crate::client::reeve_listing::HandState::Done;
     let mut state = reeve_state(listing);
-    assert_walk(&mut state, &hall_dev_snapshot(), HALL_DEV_ORDER, NEXT[0]);
+    let order = [
+        "ws_a_t0", "ws_a_t2", "ws_a_t1", "ws_b_t0", "ws_b_t1", "ws_p_t0",
+    ];
+    assert_walk(&mut state, &hall_dev_snapshot(), &order, NEXT[0]);
+    assert_walk(
+        &mut state,
+        &hall_dev_snapshot(),
+        &reversed(&order),
+        PREVIOUS[0],
+    );
+}
+
+#[test]
+fn inside_a_reeve_s_workspace_the_walk_follows_its_rows_not_the_tab_bar() {
+    // ansel's tab bar: ansel, a plain tab, a done hand's, then ansel-review's, then ansel-fix's.
+    // The listing names ansel-fix first, so the rows read ansel, ansel-fix, ansel-review, then
+    // the plain tab's `tab` row; the walk reads the rows, then the done hand's tab, which has
+    // no row.
+    let mut snapshot = hall_dev_snapshot();
+    let tab = |id: &str, label: &str| {
+        let mut tab = snapshot.tabs[1].clone();
+        tab.tab_id = id.into();
+        tab.label = label.into();
+        tab
+    };
+    let pane = |id: &str, tab_id: &str| {
+        let mut pane = snapshot.panes[1].clone();
+        pane.pane_id = id.into();
+        pane.tab_id = tab_id.into();
+        pane
+    };
+    let (notes, done) = (tab("ws_a_t3", "notes"), tab("ws_a_t4", "ansel-done"));
+    let (notes_pane, done_pane) = (pane("p_a3", "ws_a_t3"), pane("p_a4", "ws_a_t4"));
+    snapshot.tabs.insert(1, notes);
+    snapshot.panes.insert(1, notes_pane);
+    snapshot.tabs.insert(2, done);
+    snapshot.panes.insert(2, done_pane);
+    assert_eq!(
+        snapshot
+            .tabs
+            .iter()
+            .filter(|tab| tab.workspace_id == "ws_a")
+            .map(|tab| tab.tab_id.as_str())
+            .collect::<Vec<_>>(),
+        ["ws_a_t0", "ws_a_t3", "ws_a_t4", "ws_a_t1", "ws_a_t2"]
+    );
+    let mut listing = listing();
+    super::reeve_tree::errand_mut(&mut listing, "ansel-fix")
+        .session
+        .pane_id = Some("p_a2".into());
+    super::reeve_tree::errand_mut(&mut listing, "ansel-review")
+        .session
+        .pane_id = Some("p_a1".into());
+    let mut done_errand = super::reeve_tree::errand_mut(&mut listing, "ansel-review").clone();
+    done_errand.id = "ansel-done".into();
+    done_errand.session.pane_id = Some("p_a4".into());
+    done_errand.hand_state = crate::client::reeve_listing::HandState::Done;
+    listing.errands.push(done_errand);
+    let mut state = reeve_state(listing);
+    state.set_snapshot(Box::new(focus(snapshot.clone(), "ws_a_t0", 50)));
+    let tree = state.current_reeve_tree().expect("tree");
+    assert_eq!(
+        tree.items
+            .iter()
+            .map(|item| item.label.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "ansel",
+            "ansel-fix",
+            "ansel-review",
+            "tab notes",
+            "bertil",
+            "bertil-probe",
+            "scratch"
+        ]
+    );
+    let order = [
+        "ws_a_t0", "ws_a_t2", "ws_a_t1", "ws_a_t3", "ws_a_t4", "ws_b_t0", "ws_b_t1", "ws_p_t0",
+    ];
+    assert_walk(&mut state, &snapshot, &order, NEXT[0]);
+    assert_walk(&mut state, &snapshot, &reversed(&order), PREVIOUS[0]);
 }
 
 #[test]

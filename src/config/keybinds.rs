@@ -436,6 +436,21 @@ impl BindingRegistry {
         }
     }
 
+    /// hall: the binding already holding the other key of a `prefix+(` and `prefix+shift+9`
+    /// pair (or `prefix+)` and `prefix+shift+0`), with that key's label.
+    fn shifted_digit_conflict(
+        &self,
+        binding: &ResolvedBinding,
+    ) -> Option<(&RegisteredBinding, String)> {
+        let BindingTrigger::Prefix(combo) = binding.trigger else {
+            return None;
+        };
+        let (other, label) = shifted_digit_pair(combo)?;
+        self.prefix
+            .get(&normalize_key_combo(other))
+            .map(|registered| (registered, label))
+    }
+
     fn register(&mut self, binding: &ResolvedBinding, field: &str, source: BindingSource) {
         let registered = || RegisteredBinding {
             field: field.to_string(),
@@ -450,6 +465,34 @@ impl BindingRegistry {
             }
         }
     }
+}
+
+/// hall: after the prefix, a terminal sends shift+9 as `(` and shift+0 as `)` (the character,
+/// or the number key with shift and the shifted codepoint), so `prefix+(` and `prefix+shift+9`
+/// are one key, and so are `prefix+)` and `prefix+shift+0`. Given one of a pair, the other and
+/// its label.
+fn shifted_digit_pair(combo: KeyCombo) -> Option<(KeyCombo, String)> {
+    let (code, modifiers) = normalize_key_combo(combo);
+    let KeyCode::Char(character) = code else {
+        return None;
+    };
+    [('9', '('), ('0', ')')]
+        .into_iter()
+        .find_map(|(digit, symbol)| {
+            if character == symbol && modifiers.is_empty() {
+                Some((
+                    (KeyCode::Char(digit), KeyModifiers::SHIFT),
+                    format!("prefix+shift+{digit}"),
+                ))
+            } else if character == digit && modifiers == KeyModifiers::SHIFT {
+                Some((
+                    (KeyCode::Char(symbol), KeyModifiers::empty()),
+                    format!("prefix+{symbol}"),
+                ))
+            } else {
+                None
+            }
+        })
 }
 
 impl Config {
@@ -1072,6 +1115,21 @@ fn reject_binding(
         }
         let first_field = &first_binding.field;
         let diag = format!("{}: kept {first_field}, disabled {field}", binding.label);
+        warn!(message = %diag, "config diagnostic");
+        diagnostics.push(diag);
+        return true;
+    }
+
+    // hall: `prefix+(` and `prefix+shift+9` are one key (and `prefix+)` and `prefix+shift+0`):
+    // the binding registered first keeps it, a user's before any default, as for any clash. A
+    // default lost this way is reported too, since the user named only the other half of the
+    // pair.
+    if let Some((first_binding, first_label)) = registry.shifted_digit_conflict(binding) {
+        let first_field = &first_binding.field;
+        let diag = format!(
+            "{}: the same key as {first_label}; kept {first_field}, disabled {field}",
+            binding.label
+        );
         warn!(message = %diag, "config diagnostic");
         diagnostics.push(diag);
         return true;
@@ -1711,6 +1769,99 @@ next_tab = "prefix+n"
                 "{key:?}"
             );
         }
+    }
+
+    #[test]
+    fn an_indexed_prefix_shift_binding_keeps_9_over_the_default_prefix_paren() {
+        // `prefix+shift+9` is the key `prefix+(` is: the user's indexed binding keeps it over
+        // the default walk, and a diagnostic names the clash. `prefix+shift+0` is no index, so
+        // `prefix+)` still walks.
+        use crate::input::KeybindAction;
+        type Indexed = fn(usize) -> KeybindAction;
+        let fields: [(&str, Indexed); 3] = [
+            ("switch_workspace", KeybindAction::SwitchWorkspace),
+            ("switch_tab", KeybindAction::SwitchTab),
+            ("focus_agent", KeybindAction::FocusAgent),
+        ];
+        for (field, action) in fields {
+            let config =
+                toml::from_str::<Config>(&format!("[keys]\n{field} = \"prefix+shift+1..9\"\n"))
+                    .expect("config");
+            assert_eq!(
+                config.collect_diagnostics(),
+                vec![format!(
+                    "prefix+(: the same key as prefix+shift+9; kept keys.{field}, disabled keys.previous_tab_across_workspaces"
+                )],
+                "{field}"
+            );
+            let kb = config.keybinds();
+            assert!(
+                binding_triggers(&kb.previous_tab_across_workspaces).is_empty(),
+                "{field}"
+            );
+            let resolve = |key: TerminalKey| match crate::input::resolve_prefix_binding(&kb, &key) {
+                Some(crate::input::KeybindMatch::Action(action)) => Some(action),
+                _ => None,
+            };
+            for key in [
+                TerminalKey::new(KeyCode::Char('('), KeyModifiers::empty()),
+                TerminalKey::new(KeyCode::Char('9'), KeyModifiers::SHIFT)
+                    .with_shifted_codepoint('(' as u32),
+            ] {
+                assert_eq!(resolve(key.clone()), Some(action(8)), "{field} {key:?}");
+            }
+            assert_eq!(
+                resolve(
+                    TerminalKey::new(KeyCode::Char('8'), KeyModifiers::SHIFT)
+                        .with_shifted_codepoint('*' as u32)
+                ),
+                Some(action(7)),
+                "{field}"
+            );
+            for key in [
+                TerminalKey::new(KeyCode::Char(')'), KeyModifiers::empty()),
+                TerminalKey::new(KeyCode::Char('0'), KeyModifiers::SHIFT)
+                    .with_shifted_codepoint(')' as u32),
+            ] {
+                assert_eq!(
+                    resolve(key.clone()),
+                    Some(KeybindAction::NextTabAcrossWorkspaces),
+                    "{field} {key:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_walk_bound_by_the_user_keeps_prefix_paren_over_an_indexed_shift_binding() {
+        // Both named by the user: the walk is registered first and keeps the key; the indexed
+        // binding loses its 9 with the same diagnostic, the other way round.
+        let config = toml::from_str::<Config>(
+            r#"
+[keys]
+previous_tab_across_workspaces = "prefix+("
+switch_workspace = "prefix+shift+1..9"
+"#,
+        )
+        .expect("config");
+        assert_eq!(
+            config.collect_diagnostics(),
+            vec![
+                "prefix+shift+9: the same key as prefix+(; kept keys.previous_tab_across_workspaces, disabled keys.switch_workspace"
+                    .to_owned()
+            ]
+        );
+        let kb = config.keybinds();
+        assert_eq!(kb.switch_workspace.len(), 8);
+        assert!(matches!(
+            crate::input::resolve_prefix_binding(
+                &kb,
+                &TerminalKey::new(KeyCode::Char('('), KeyModifiers::empty())
+            ),
+            Some(crate::input::KeybindMatch::Action(
+                crate::input::KeybindAction::PreviousTabAcrossWorkspaces
+            ))
+        ));
     }
 
     #[test]

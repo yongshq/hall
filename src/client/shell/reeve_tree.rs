@@ -331,16 +331,17 @@ pub(super) fn reeve_tree(
 
 /// Every tab in the sidebar's order, the walk the next and previous tab across workspaces
 /// keys (`prefix+)`, `prefix+(`) step through. With the reeve tree: each reeve's workspace
-/// in the tree's order, its reeve's own tab first, then its other tabs in tab-bar order; then
-/// the workspaces under `other`, in their order, each with its tabs in tab-bar order. Without
-/// the tree: herdr's workspace list with every worktree group open. Whether the sidebar shows
-/// changes nothing.
+/// in the tree's order, with the tabs of its rows in row order (the reeve's own tab, its hands'
+/// tabs as the tree lists them, its `tab` rows), then the workspace's tabs that have no row (a
+/// done or failed hand's) in tab-bar order; then the workspaces under `other`, in their order,
+/// each with its tabs in tab-bar order. Without the tree: herdr's workspace list with every
+/// worktree group open. Whether the sidebar shows changes nothing.
 pub(super) fn sidebar_tab_order<'a>(
     snapshot: &'a ClientShellSnapshot,
     tree: Option<&ReeveTree>,
 ) -> Vec<&'a crate::protocol::ClientShellTab> {
     let mut workspaces = Vec::<&str>::new();
-    // The tabs that come first in a workspace: the own tabs of its reeves, in the tree's order.
+    // The tabs that come first in a reeve's workspace: those of its rows, in the tree's order.
     let mut leading = HashMap::<&str, Vec<&str>>::new();
     match tree {
         Some(tree) => {
@@ -351,22 +352,40 @@ pub(super) fn sidebar_tab_order<'a>(
                     continue;
                 };
                 let workspace_id = workspace.workspace_id.as_str();
-                match item.kind {
+                let pane_tab = || {
+                    item.pane_id.as_deref().and_then(|pane_id| {
+                        snapshot
+                            .panes
+                            .iter()
+                            .find(|pane| pane.pane_id == pane_id)
+                            .map(|pane| pane.tab_id.as_str())
+                    })
+                };
+                let row_tab = match &item.kind {
                     ReeveTreeItemKind::Reeve { .. } => {
-                        if let Some(pane) = item.pane_id.as_deref().and_then(|pane_id| {
-                            snapshot.panes.iter().find(|pane| pane.pane_id == pane_id)
-                        }) {
-                            leading
-                                .entry(workspace_id)
-                                .or_default()
-                                .push(pane.tab_id.as_str());
+                        if !workspaces.contains(&workspace_id) {
+                            workspaces.push(workspace_id);
                         }
+                        pane_tab()
                     }
-                    ReeveTreeItemKind::Workspace { .. } => {}
-                    ReeveTreeItemKind::Hand { .. } | ReeveTreeItemKind::Tab { .. } => continue,
-                }
-                if !workspaces.contains(&workspace_id) {
-                    workspaces.push(workspace_id);
+                    // A hand's row and a `tab` row sit under their reeve, whose row put the
+                    // workspace in the walk already.
+                    ReeveTreeItemKind::Hand { .. } => pane_tab(),
+                    ReeveTreeItemKind::Tab { .. } => match &item.key {
+                        ReeveTreeKey::Tab(tab_id) => Some(tab_id.as_str()),
+                        _ => None,
+                    },
+                    ReeveTreeItemKind::Workspace { .. } => {
+                        if !workspaces.contains(&workspace_id) {
+                            workspaces.push(workspace_id);
+                        }
+                        None
+                    }
+                };
+                if let Some(tab_id) = row_tab {
+                    if workspaces.contains(&workspace_id) {
+                        leading.entry(workspace_id).or_default().push(tab_id);
+                    }
                 }
             }
         }
@@ -383,7 +402,11 @@ pub(super) fn sidebar_tab_order<'a>(
     for workspace_id in workspaces {
         let first = leading.remove(workspace_id).unwrap_or_default();
         for tab_id in &first {
-            if let Some(tab) = snapshot.tabs.iter().find(|tab| tab.tab_id == *tab_id) {
+            if let Some(tab) = snapshot
+                .tabs
+                .iter()
+                .find(|tab| tab.tab_id == *tab_id && tab.workspace_id == workspace_id)
+            {
                 if !tabs.contains(&tab) {
                     tabs.push(tab);
                 }
