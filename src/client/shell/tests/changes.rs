@@ -506,6 +506,45 @@ fn enter_esc_esc_and_the_key_again_walk_the_panel_s_focus() {
     assert_eq!(changes_of(&state).focus, ChangesFocus::Off);
 }
 
+/// Whether the composed panel shows that it has the keys: its title a pill in the accent, its
+/// left edge in the accent all the way down.
+fn panel_marked(state: &mut ClientShellState) -> (bool, bool) {
+    let panel = state.layout(WIDE.0, WIDE.1).changes;
+    let frame = frame_at(state, WIDE)
+        .to_ratatui_buffer()
+        .expect("panel frame");
+    let accent = state.config.palette.accent;
+    let title = (panel.x + 1..panel.x + 10).all(|x| frame[(x, panel.y)].bg == accent);
+    let plain = (panel.x + 1..panel.x + 10).all(|x| frame[(x, panel.y)].bg != accent);
+    assert!(title || plain, "half a pill");
+    let edge = (panel.y..panel.bottom()).map(|y| frame[(panel.x, y)].fg == accent);
+    let edge: Vec<bool> = edge.collect();
+    assert!(edge.iter().all(|&e| e == edge[0]), "half an edge: {edge:?}");
+    (title, edge[0])
+}
+
+#[test]
+fn the_panel_shows_it_has_the_keys_and_shows_it_no_longer_has_them() {
+    let mut state = opened();
+    assert_eq!(panel_marked(&mut state), (true, true), "list");
+    press(&mut state, b"\r");
+    assert_eq!(changes_of(&state).focus, ChangesFocus::Preview);
+    assert_eq!(panel_marked(&mut state), (true, true), "preview");
+    press(&mut state, b"\x1b");
+    press(&mut state, b"/");
+    assert!(changes_of(&state).search.editing);
+    assert_eq!(panel_marked(&mut state), (true, true), "search");
+    // Esc clears the query, Esc again gives the pane the keys: the panel says so at once.
+    press(&mut state, b"\x1b");
+    press(&mut state, b"\x1b");
+    assert_eq!(changes_of(&state).focus, ChangesFocus::Off);
+    assert!(changes_of(&state).visible);
+    assert_eq!(panel_marked(&mut state), (false, false), "off");
+    press(&mut state, CTRL_SHIFT_G);
+    assert_eq!(changes_of(&state).focus, ChangesFocus::List);
+    assert_eq!(panel_marked(&mut state), (true, true), "again");
+}
+
 #[test]
 fn esc_gives_the_keys_back_to_the_pane_that_had_them() {
     let mut state = opened();

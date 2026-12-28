@@ -1192,6 +1192,67 @@ fn retained_surface_patch_recomposes_while_the_changes_preview_covers_the_panes(
     );
 }
 
+// hall: without the keys the Changes panel lets pane patches take the fast path; they write
+// only inside the panes, so the panel's plain title and dim edge stay as composed, and its
+// focus mark comes and goes only with a full compose.
+#[test]
+fn retained_surface_patch_leaves_an_unfocused_changes_panel_as_composed() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot()));
+    let pane_surface = surface();
+    let mut updated_pane = pane_surface.panes[0].clone();
+    updated_pane.content_revision = 2;
+    let inner = updated_pane.inner_rect;
+    state.set_pane_surface(pane_surface);
+    state.changes.visible = true;
+    let composed = state.compose(100, 30).expect("initial composed frame");
+    let layout = state.layout(100, 30);
+    assert!(!layout.changes.is_empty(), "the panel fits at 100 columns");
+    let patch = crate::protocol::PaneSurfacePatch {
+        boot_id: "boot-1".into(),
+        projection_revision: 1,
+        base_surface_revision: 1,
+        surface_revision: 2,
+        // A whole row of the pane, to its right edge next to the panel.
+        rows: vec![crate::protocol::PaneSurfacePatchRow {
+            x: inner.x,
+            y: inner.y,
+            cells: vec![
+                crate::protocol::CellData {
+                    symbol: "N".into(),
+                    fg: 0,
+                    bg: 0,
+                    modifier: 0,
+                    skip: false,
+                    hyperlink: None,
+                };
+                usize::from(inner.width)
+            ],
+        }],
+        panes: vec![updated_pane],
+        cursor: None,
+    };
+    let ClientPaneSurfacePatchOutcome::Applied(Some(patch)) = state.apply_pane_surface_patch(patch)
+    else {
+        panic!("expected fast retained patch");
+    };
+    let patched = apply_composed_surface_patch(&composed, patch).expect("apply composed patch");
+    let accent = state.config.palette.accent;
+    let buffer = patched.to_ratatui_buffer().expect("patched frame");
+    let panel = layout.changes;
+    for y in panel.y..panel.bottom() {
+        for x in panel.x..panel.right() {
+            let index = usize::from(y) * usize::from(patched.width) + usize::from(x);
+            assert_eq!(
+                patched.cells[index], composed.cells[index],
+                "panel at {x},{y}"
+            );
+            assert_ne!(buffer[(x, y)].bg, accent, "a pill at {x},{y}");
+        }
+        assert_ne!(buffer[(panel.x, y)].fg, accent, "an accent edge at {y}");
+    }
+}
+
 #[test]
 fn retained_surface_patch_updates_scrollbar_cells_and_pane_hit_metadata() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));

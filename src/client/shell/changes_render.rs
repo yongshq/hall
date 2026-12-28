@@ -45,11 +45,11 @@ pub(crate) fn render_changes_panel(
         .bg(p.sidebar_bg)
         .remove_modifier(Modifier::DIM);
     clear(b, area, base);
-    // A rule down its left edge, as the left sidebar has down its right.
+    // A rule down its left edge, as the left sidebar has down its right: in the accent while
+    // the panel has the keys, so its focus shows the whole height of the screen.
+    let rule = if o.focused() { p.accent } else { p.surface_dim };
     for y in area.y..area.bottom() {
-        b[(area.x, y)]
-            .set_symbol("│")
-            .set_style(base.fg(p.surface_dim));
+        b[(area.x, y)].set_symbol("│").set_style(base.fg(rule));
     }
     let inner = Rect::new(
         area.x + 1,
@@ -61,6 +61,7 @@ pub(crate) fn render_changes_panel(
         return render;
     }
     render.cursor = render_panel_header(b, inner, o, base, p);
+    render_panel_title(b, inner, o, base, p);
     let footer_y = inner.bottom() - 1;
     let footers: &[&str] = match o.focus {
         _ if o.search.editing && o.focused() => &[
@@ -249,9 +250,43 @@ fn clear(b: &mut Buffer, area: Rect, style: Style) {
     b.set_style(area, style);
 }
 
-/// The title, the count of files and lines (under a filter, of the files it keeps), and the
-/// second row: the query line while the search is open or a filter is on, else a word on
-/// loading or a note. Returns where the cursor stands while the query line has the keys.
+const PANEL_TITLE: &str = " Changes";
+
+/// The title, drawn over the header's first cells once the counts are down. While the panel
+/// has the keys it is a pill, as the tab bar draws its active tab, ` Changes `: its closing
+/// blank is the first of the two blanks the counts start with, so they stay where they are
+/// either way, and the header fits what it fitted before.
+fn render_panel_title(
+    b: &mut Buffer,
+    inner: Rect,
+    o: &ClientChangesPanel,
+    base: Style,
+    p: &Palette,
+) {
+    let right = inner.right();
+    if !o.focused() {
+        put_segment(
+            b,
+            inner.x,
+            inner.y,
+            right,
+            PANEL_TITLE,
+            base.fg(p.text).add_modifier(Modifier::BOLD),
+        );
+        return;
+    }
+    let pill = Style::default()
+        .fg(panel_contrast_fg(p))
+        .bg(p.accent)
+        .add_modifier(Modifier::BOLD);
+    let x = put_segment(b, inner.x, inner.y, right, PANEL_TITLE, pill);
+    put_segment(b, x, inner.y, right, " ", pill);
+}
+
+/// The count of files and lines (under a filter, of the files it keeps) after the title's
+/// place, and the second row: the query line while the search is open or a filter is on, else
+/// a word on loading or a note. Returns where the cursor stands while the query line has the
+/// keys.
 fn render_panel_header(
     b: &mut Buffer,
     inner: Rect,
@@ -259,13 +294,11 @@ fn render_panel_header(
     base: Style,
     p: &Palette,
 ) -> Option<(u16, u16)> {
-    let title = if o.focused() {
-        base.fg(p.accent).add_modifier(Modifier::BOLD)
-    } else {
-        base.fg(p.text).add_modifier(Modifier::BOLD)
-    };
     let right = inner.right();
-    let x = put_segment(b, inner.x, inner.y, right, " Changes", title);
+    let x = inner
+        .x
+        .saturating_add(display_width(PANEL_TITLE))
+        .min(right);
     if o.search.active() {
         if o.filtering() {
             let matched = o.search.matched;
@@ -1896,6 +1929,121 @@ mod tests {
             let back = wide.same_place(moved, &narrow);
             assert_eq!(narrow.line_at(back).0, narrow.line_at(row).0);
             assert!(back <= row);
+        }
+    }
+
+    #[test]
+    fn the_panel_s_title_is_a_pill_and_its_edge_the_accent_only_while_it_has_the_keys() {
+        use crate::client::changes::{ChangeSet, ChangeSource, ChangedFile};
+        use crate::client::shell::config::CHANGES_MIN_WIDTH;
+        let p = Palette::catppuccin();
+        let panel = |focus: ChangesFocus, editing: bool| {
+            let mut panel = ClientChangesPanel {
+                focus,
+                sets: vec![ChangeSet {
+                    key: "folder:/r".into(),
+                    group: None,
+                    label: "r: uncommitted".into(),
+                    state: None,
+                    source: ChangeSource::Worktree {
+                        root: "/r".into(),
+                        head: "HEAD".into(),
+                    },
+                    copy: None,
+                    files: vec![ChangedFile {
+                        path: "a.rs".into(),
+                        old_path: None,
+                        status: 'M',
+                        added: Some(120_000),
+                        removed: Some(34),
+                        untracked: false,
+                        uncommitted: false,
+                        special: None,
+                    }],
+                    more_files: 0,
+                    stamp: 0,
+                    failed: None,
+                }],
+                ..ClientChangesPanel::default()
+            };
+            panel.search.editing = editing;
+            panel
+        };
+        let draw = |panel: &ClientChangesPanel, width: u16| {
+            let area = Rect::new(0, 0, width, 10);
+            let mut b = Buffer::empty(area);
+            let preview = (panel.focus != ChangesFocus::Off).then(|| Rect::new(0, 0, 0, 0));
+            render_changes_panel(&mut b, area, preview, panel, None, &p);
+            b
+        };
+        let row = |b: &Buffer, width: u16| -> String {
+            (0..width).map(|x| b[(x, 0)].symbol().to_owned()).collect()
+        };
+        let pill = Style::default()
+            .fg(panel_contrast_fg(&p))
+            .bg(p.accent)
+            .add_modifier(Modifier::BOLD);
+        for width in CHANGES_MIN_WIDTH..=60 {
+            let off = draw(&panel(ChangesFocus::Off, false), width);
+            for (name, on) in [
+                ("list", draw(&panel(ChangesFocus::List, false), width)),
+                ("preview", draw(&panel(ChangesFocus::Preview, false), width)),
+                ("search", draw(&panel(ChangesFocus::List, true), width)),
+            ] {
+                let header = row(&on, width);
+                assert!(
+                    header.starts_with("│ Changes "),
+                    "{name} {width}: {header:?}"
+                );
+                // ` Changes `, its closing blank too, in the tab bar's active tab's colours.
+                for x in 1..=9 {
+                    let cell = &on[(x, 0)];
+                    assert_eq!(cell.fg, pill.fg.unwrap(), "{name} {width}: fg at {x}");
+                    assert_eq!(cell.bg, p.accent, "{name} {width}: bg at {x}");
+                    assert!(
+                        cell.modifier.contains(Modifier::BOLD),
+                        "{name} {width}: {x}"
+                    );
+                }
+                // Nothing past it is in the pill.
+                assert!(
+                    (10..width).all(|x| on[(x, 0)].bg != p.accent),
+                    "{name} {width}: {header:?}"
+                );
+                // The edge, all the way down, is the accent.
+                for y in 0..10 {
+                    assert_eq!(on[(0, y)].symbol(), "│");
+                    assert_eq!(on[(0, y)].fg, p.accent, "{name} {width}: edge at {y}");
+                }
+                // The counts stand where they stand unfocused, whole or not at all.
+                if name != "search" {
+                    let plain = row(&off, width);
+                    let past = |row: &str| row.chars().skip(10).collect::<String>();
+                    assert_eq!(past(&header), past(&plain), "{name} {width}");
+                    for n in numbers(&header) {
+                        assert!(
+                            ["1", "120000", "34"].contains(&n.as_str()),
+                            "{width}: {header:?}"
+                        );
+                    }
+                }
+            }
+            // Unfocused: the title in the text colour on the panel's own ground, and the edge dim.
+            let header = row(&off, width);
+            assert!(
+                header.starts_with("│ Changes  1 file"),
+                "{width}: {header:?}"
+            );
+            for x in 1..=8 {
+                let cell = &off[(x, 0)];
+                assert_eq!(cell.fg, p.text, "off {width}: fg at {x}");
+                assert_eq!(cell.bg, p.sidebar_bg, "off {width}: bg at {x}");
+                assert!(cell.modifier.contains(Modifier::BOLD), "off {width}: {x}");
+            }
+            assert_eq!(off[(9, 0)].bg, p.sidebar_bg, "off {width}");
+            for y in 0..10 {
+                assert_eq!(off[(0, y)].fg, p.surface_dim, "off {width}: edge at {y}");
+            }
         }
     }
 }

@@ -402,3 +402,12 @@ The Changes panel reads git again on its own while it shows, says how old a read
 | `src/workspace/git/mod.rs` | The same, from `discovery`. |
 | `docs/next/website/src/data/config-reference.json` | `changes.refresh_interval_ms`. |
 | `docs/next/website/src/content/docs/keyboard.mdx` | The panel reads on its own while it shows, keeps the selection, the preview's place and the search, says how old an old read is and dims it, and says when a read of its own failed; the listing's note follows every read of the listing. A repository git cannot read, its `.git` too, keeps its last good set, marked stale and dimmed, with the cause, or shows why, never no changes; the age leaves out `r to refresh` while one cannot be read; the note keeps a row of its own beside a stale word. |
+
+## Changes panel focus mark (2026-12-28)
+
+The Changes panel shows when it has the keys: its title a pill like the active tab, its left edge in the accent. Drawing only.
+
+| File | Change |
+|---|---|
+| `src/client/shell/tests/popup_focus_projection.rs` | Tests that a pane patch beside an unfocused panel takes the fast path and leaves the panel's plain title and dim edge as composed. |
+| `docs/next/website/src/content/docs/keyboard.mdx` | While the panel has the keys its title is a pill and its left edge the accent; without them, plain and dim. |
