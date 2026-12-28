@@ -17,16 +17,17 @@ pub(super) struct AgentRow {
     pub(super) rows: Vec<Vec<crate::ui::ResolvedToken>>,
 }
 
-/// hall: what the agents list last scrolled to show: the highlighted row's pane, the number of
-/// rows, the list's height, and where the highlighted row starts (lines from the top of the
+/// hall: what the agents list last scrolled to show: the highlighted row's pane and index, the
+/// number of rows, the list's height, and where the highlighted row starts (lines from the top of the
 /// list, gaps included) and how tall it is. The list scrolls the highlighted row into view only
 /// when one of them changes, and only if the row is then not fully in view, so a wheel or
 /// scrollbar scroll stays where it is put until then. The row's start and height change when a
 /// row above it, or the row itself, gains or loses a line (a subtitle arrives), or a priority
-/// sort moves it; never on a scroll.
+/// sort moves it; never on a scroll. The index catches a reorder that leaves the line offset alone.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct AgentRevealAnchor {
     pane_id: String,
+    index: usize,
     rows: usize,
     body_height: u16,
     row_start: usize,
@@ -232,6 +233,7 @@ pub(super) fn render_agent_list<T>(
         .find_map(|(index, row)| focused_pane(row).map(|pane_id| (index, pane_id)));
     let anchor = focused.map(|(index, pane_id)| AgentRevealAnchor {
         pane_id: pane_id.to_owned(),
+        index,
         rows: rows.len(),
         body_height: body.height,
         row_start: row_heights[..index]

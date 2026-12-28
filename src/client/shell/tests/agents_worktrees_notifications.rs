@@ -1661,6 +1661,37 @@ fn agents_list_follows_the_highlighted_row_when_a_priority_sort_moves_it() {
 }
 
 #[test]
+fn agents_list_follows_the_highlighted_row_when_a_reorder_keeps_its_line_offset() {
+    let mut config = titled_rows_config();
+    config.ui.agent_panel_sort = crate::config::AgentPanelSortConfig::Priority;
+    config.ui.sidebar.agents.row_gap = 0;
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+
+    // Newest first: agents 11 and 10 (one line each), then the highlighted agent 9 (two lines).
+    let mut projected = agent_list_snapshot(12, Some(9));
+    projected.agents[9].terminal_title = Some("the highlighted one".into());
+    let shown = show_agents(&mut state, projected.clone());
+    assert!(shown.len() < 11, "{shown:?}");
+    assert_eq!(&shown[..3], &[11, 10, 9]);
+
+    // The list sits at the highlighted row, which is at the top of it.
+    state.agent_scroll = 2;
+    state.compose(106, 20).expect("agents list");
+    assert_eq!(state.agent_scroll, 2);
+    assert_eq!(visible_agent_rows(&state).first(), Some(&9));
+
+    // One snapshot: a two-line agent moves above the highlighted row, and the two one-line agents
+    // sink. The highlighted row goes from index 2 to 1 but still starts two lines down, with the
+    // same height, so the line offset alone cannot tell.
+    projected.agents[8].terminal_title = Some("now first".into());
+    projected.agents[8].state_change_seq = 100;
+    projected.agents[11].state_change_seq = 0;
+    projected.agents[10].state_change_seq = 0;
+    let shown = show_agents(&mut state, projected);
+    assert_eq!(shown.first(), Some(&9), "{shown:?}");
+}
+
+#[test]
 fn agents_list_keeps_a_manual_scroll_while_the_highlighted_row_stays_put() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&titled_rows_config()));
     let shown = focus_agent(&mut state, 12, 0);

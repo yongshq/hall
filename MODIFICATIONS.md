@@ -445,7 +445,7 @@ The agents list scrolls the highlighted agent's row, name and subtitle, fully in
 
 | File | Change |
 |---|---|
-| `src/client/shell/agent_sidebar.rs` | `AgentRevealAnchor`, what the list last scrolled to show (the highlighted pane, the row count, the list's height, the highlighted row's start and height); `render_agent_list` scrolls the highlighted row into view with `list_scroll_start_to_reveal`, as the spaces section does, when the anchor changes. |
+| `src/client/shell/agent_sidebar.rs` | `AgentRevealAnchor`, what the list last scrolled to show (the highlighted pane and its index, the row count, the list's height, the highlighted row's start and height); `render_agent_list` scrolls the highlighted row into view with `list_scroll_start_to_reveal`, as the spaces section does, when the anchor changes. |
 | `src/client/shell/endpoint_agents.rs` | The machines' agents list passes its anchor and highlighted row the same way. |
 | `src/client/shell/state.rs` | `agent_reveal_anchor` on the shell, cleared with the agents scroll when the endpoint changes. |
 | `src/client/shell/render.rs` | `ShellRenderState` carries the anchor. |
