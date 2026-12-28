@@ -1251,6 +1251,25 @@ fn d_and_u_scroll_the_preview_half_a_page_from_the_list_and_the_preview() {
 }
 
 #[test]
+fn alt_d_and_alt_u_reach_a_direct_binding_not_the_preview_scroll() {
+    for key in [b"\x1bd", b"\x1bu"] {
+        let (mut state, _) = half_page_ready();
+        state.config.keybinds.keybinds.new_workspace =
+            crate::config::ActionKeybinds::direct("alt+d");
+        state.config.keybinds.keybinds.new_tab = crate::config::ActionKeybinds::direct("alt+u");
+        press(&mut state, b"\r");
+        assert_eq!(changes_of(&state).focus, ChangesFocus::Preview);
+        press(&mut state, key);
+        assert_eq!(changes_of(&state).diff_scroll, 0, "alt+d/u never scroll");
+        assert_eq!(
+            changes_of(&state).focus,
+            ChangesFocus::Off,
+            "the direct binding took the keys"
+        );
+    }
+}
+
+#[test]
 fn d_and_u_are_typed_into_the_query_and_scroll_under_a_filter() {
     let (mut state, half) = half_page_ready();
     // While the query line has the keys, d and u are text.

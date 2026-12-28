@@ -1132,18 +1132,19 @@ impl ClientShellState {
         let filtering = self.changes.filtering();
         let (code, modifiers) = panel_key(key);
         let control = modifiers.contains(KeyModifiers::CONTROL);
+        let plain_or_ctrl = modifiers.is_empty() || modifiers == KeyModifiers::CONTROL;
         let far = isize::MAX / 2;
         match code {
             KeyCode::Esc if preview => self.set_changes_focus(ChangesFocus::List, outcome),
             KeyCode::Esc => self.unfocus_changes(true, outcome),
             KeyCode::Char('r') if !control => self.start_changes_scan(outcome),
             // `d` and `u`, with ctrl or without, as in vim: half a page, from the list or the
-            // preview.
-            KeyCode::Char('d') => {
+            // preview. With no other modifier: alt+d and alt+u stay a direct binding's.
+            KeyCode::Char('d') if plain_or_ctrl => {
                 let page = self.changes_page();
                 self.scroll_changes_diff(page / 2 + 1, outcome);
             }
-            KeyCode::Char('u') => {
+            KeyCode::Char('u') if plain_or_ctrl => {
                 let page = self.changes_page();
                 self.scroll_changes_diff(-(page / 2 + 1), outcome);
             }
