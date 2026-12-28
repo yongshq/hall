@@ -68,6 +68,13 @@ Quick switch works like a browser's tab search. `cmd+shift+a` or `ctrl+shift+a` 
 
 - Ghostty on macOS passes `cmd+shift+a` and `ctrl+shift+a` through, but Ghostty on Linux binds `ctrl+shift+a` to select all, so add `keybind = ctrl+shift+a=unbind` to your Ghostty config there.
 - kitty binds `ctrl+shift+a` (`kitty_mod+a`) by default as the start of its background opacity sequences (`kitty_mod+a>m` and the rest), so it holds the key back until you press another one. Add `map kitty_mod+a` to `kitty.conf` to unmap it.
+- Windows Terminal (native or WSL) does not pass `ctrl+shift+a` through as its own key, so it reaches hall as plain `ctrl+a`. Have it send `prefix+a` instead: open Settings > Open JSON file and add this to the `"actions"` list:
+
+  ```json
+  { "command": { "action": "sendInput", "input": "\u0002a" }, "keys": "ctrl+shift+a" }
+  ```
+
+  `\u0002` is `ctrl+b`, the default prefix; with another prefix, put its bytes there instead. The key then opens quick switch, and pressed again in the picker goes to the highlighted row. It applies in every Windows Terminal tab, not only hall's, and replaces any `ctrl+shift+a` binding Windows Terminal has.
 - iTerm2 binds `cmd+shift+a` to Edit > Select Output of Last Command. If the key does nothing there, give that menu item another shortcut in System Settings > Keyboard > Keyboard Shortcuts > App Shortcuts.
 - macOS has a Service, "Search man Page Index in Terminal", on `cmd+shift+a`, which can take the key while text is selected in the terminal: clear the selection first, or turn the service off in System Settings > Keyboard > Keyboard Shortcuts > Services.
 

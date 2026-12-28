@@ -363,3 +363,11 @@ The third review's findings: a flaky single-thread test, a path for every file o
 | File | Change |
 |---|---|
 | `docs/next/website/src/content/docs/keyboard.mdx` | The panel's search: a big search runs on the one search thread; a part keeps at most 32 MB in memory, its diffs and their index together; after a cut, the files with the fewest changed lines are read first. |
+
+## Quick switch in Windows Terminal (2026-12-28)
+
+How to send quick switch from `ctrl+shift+a` in Windows Terminal.
+
+| File | Change |
+|---|---|
+| `docs/next/website/src/content/docs/keyboard.mdx` | Windows Terminal does not pass `ctrl+shift+a` through as its own key; a `sendInput` action in its settings JSON sends `prefix+a` instead. |
