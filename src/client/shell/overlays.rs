@@ -916,8 +916,8 @@ fn render_navigator_overlay(
     })
 }
 
-// hall: the help's key column grows to its widest key up to this width, the default
-// `h / j / k / l / left / right`; a longer key widens only its own row, not every row.
+// hall: the help's key column grows to its widest key up to this width, which
+// holds the widest default key (`h / l / left / right`); a longer key widens only its own row, not every row.
 const HELP_KEY_COLUMN_MAX: usize = 28;
 
 fn help_lines(

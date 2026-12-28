@@ -463,6 +463,6 @@ In navigate mode (`prefix+w`), `j` and `k` walk the reeve tree beside `↓` and 
 | `src/config/model.rs` | Defaults: `navigate_workspace_up` `["up", "k"]`, `navigate_workspace_down` `["down", "j"]`, `navigate_pane_down` `ctrl+j`, `navigate_pane_up` `ctrl+k`; their doc comments. |
 | `src/main.rs` | The default config text's navigate keys. |
 | `src/config/keybinds.rs` | Tests of the new defaults, a user's `j`/`k` pane keys taking them from the walk without a diagnostic, and a user walk key leaving the other defaults alone. |
-| `src/input/keybind_help.rs` | The navigation rows join one action's keys with commas (`up, k / down, j`). |
+| `src/input/keybind_help.rs` | The navigation rows join one action's keys with commas (`up, k / down, j`); pane focus is two rows, `h / l / left / right` and `ctrl+j / ctrl+k`, to fit the key column. |
 | `docs/next/website/src/data/config-reference.json` | The four navigate defaults. |
 | `docs/next/website/src/content/docs/keyboard.mdx` | The navigate mode keys, after the workspaces table. |

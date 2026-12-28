@@ -155,13 +155,19 @@ pub(crate) fn keybind_help_groups(
                 ),
                 entry(
                     format!(
-                        "{} / {} / {} / {} / left / right",
+                        "{} / {} / left / right",
                         navigate_label(&keybinds.navigate.pane_left),
-                        navigate_label(&keybinds.navigate.pane_down),
-                        navigate_label(&keybinds.navigate.pane_up),
                         navigate_label(&keybinds.navigate.pane_right)
                     ),
-                    "move focus",
+                    "move focus left / right",
+                ),
+                entry(
+                    format!(
+                        "{} / {}",
+                        navigate_label(&keybinds.navigate.pane_down),
+                        navigate_label(&keybinds.navigate.pane_up)
+                    ),
+                    "move focus below / above",
                 ),
                 entry("tab / shift+tab", "cycle pane"),
                 entry("enter", "open workspace"),
