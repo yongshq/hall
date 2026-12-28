@@ -167,6 +167,7 @@ fn set(key: &str, group: Option<&str>, label: &str, state: Option<&str>) -> Chan
         ],
         more_files: 0,
         stamp: 0,
+        failed: None,
     }
 }
 
@@ -2604,6 +2605,34 @@ fn tick(state: &mut ClientShellState, at: std::time::Instant) -> ClientShellInpu
     outcome
 }
 
+/// The looks at the git files `outcome` starts, as (watch id, watch).
+fn looks(outcome: &ClientShellInput) -> Vec<(u64, crate::client::changes::GitWatch)> {
+    outcome
+        .actions
+        .iter()
+        .filter_map(|action| match action {
+            ClientShellAction::ChangesLook { id, watch } => Some((*id, watch.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A tick as the client loop has it: a look it starts runs as its thread runs it, its answer
+/// comes back, and the next tick, at the same time, acts on it.
+fn tick_and_look(state: &mut ClientShellState, at: std::time::Instant) -> ClientShellInput {
+    let first = tick(state, at);
+    let looked = looks(&first);
+    if looked.is_empty() {
+        return first;
+    }
+    for (id, watch) in looked {
+        state.receive_changes_look(id, crate::client::changes::watch_changed(&watch));
+    }
+    let mut next = tick(state, at);
+    next.repaint |= first.repaint;
+    next
+}
+
 /// Whether `outcome` starts a read of the panel: the server's panes asked for, or a scan.
 fn reads(outcome: &ClientShellInput) -> bool {
     !scans(&outcome.actions).is_empty()
@@ -2664,20 +2693,20 @@ fn a_git_add_reads_again_at_the_next_look_with_the_timer_off() {
     state.config.changes_refresh = None;
     let start = std::time::Instant::now();
     // Nothing changed: no read, whatever the time.
-    assert!(!reads(&tick(&mut state, start)));
-    assert!(!reads(&tick(
+    assert!(!reads(&tick_and_look(&mut state, start)));
+    assert!(!reads(&tick_and_look(
         &mut state,
         start + std::time::Duration::from_secs(2)
     )));
     std::fs::write(repo.0.join("new.txt"), "new\n").unwrap();
     git_in(&repo.0, &["add", "new.txt"]);
-    let read = tick(&mut state, start + std::time::Duration::from_secs(4));
+    let read = tick_and_look(&mut state, start + std::time::Duration::from_secs(4));
     assert!(reads(&read), "the index changed");
     let scan = answer_pane_list(&mut state, &read, &[&folder]);
     run_scan(&mut state, &scan);
     assert_eq!(paths_shown(&state), vec!["new.txt", "notes.txt"]);
     // The new stamps are kept: no read again until git changes again.
-    assert!(!reads(&tick(
+    assert!(!reads(&tick_and_look(
         &mut state,
         start + std::time::Duration::from_secs(6)
     )));
@@ -2827,15 +2856,15 @@ fn a_read_keeps_the_preview_s_place_in_a_file_still_listed() {
     press(&mut state, b"\x04");
     let scroll = changes_of(&state).diff_scroll;
     assert!(scroll > 0);
-    // A file before it goes: the selected file moves up a place, and stays selected.
-    let mut fewer = sets();
-    fewer[0].files.insert(0, file_of("a/first.rs", false));
+    // A file comes before it: the selected file moves down a place, and stays selected.
+    let mut more = sets();
+    more[0].files.insert(0, file_of("a/first.rs", false));
     let read = tick(
         &mut state,
         std::time::Instant::now() + std::time::Duration::from_secs(11),
     );
     let scan = answer_pane_list(&mut state, &read, &[]);
-    state.receive_changes_scan(scan.generation, fewer);
+    state.receive_changes_scan(scan.generation, more);
     let (set, file) = changes_of(&state).selected().expect("selected");
     assert_eq!(
         (set.key.as_str(), file.unwrap().path.as_str()),
@@ -2955,4 +2984,223 @@ fn ages_are_worded_short() {
         changes_stale_after(Some(Duration::from_secs(60))),
         Duration::from_secs(120)
     );
+}
+
+// A set git fails to read (review of decision 79): it keeps its last good entry, marked stale
+// with why, or shows with why; never as though it had no changes. Its age and dim stay until a
+// read of it is good, and the other sets update as ever.
+
+/// `set`, as a scan gives it when git failed to read it: no files, and why.
+fn failed(mut set: ChangeSet, reason: &str) -> ChangeSet {
+    set.files.clear();
+    set.failed = Some(reason.into());
+    set
+}
+
+/// Puts a file's mode back when dropped, whatever the test did.
+#[cfg(unix)]
+struct ModeBack(PathBuf, u32);
+
+#[cfg(unix)]
+impl Drop for ModeBack {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(self.1));
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn a_worktree_git_cannot_read_keeps_its_last_good_entry_stale_until_a_good_read() {
+    use std::os::unix::fs::PermissionsExt;
+    // The reviewer's live case: a pane in a linked worktree with a staged edit, the panel shown
+    // and unfocused, the worktree's index made unreadable (`git status` exits 128).
+    let repo = repo_with_an_edit("unread");
+    let wt = PathBuf::from(format!("{}-wt", repo.0.display()));
+    let _wt = TempRepo(wt.clone());
+    git_in(
+        &repo.0,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            "wt",
+            wt.to_str().unwrap(),
+        ],
+    );
+    std::fs::write(wt.join("notes.txt"), "three\n").unwrap();
+    git_in(&wt, &["add", "notes.txt"]);
+    let folder = wt.to_str().unwrap().to_owned();
+    let mut state = opened_on(&[&folder]);
+    press(&mut state, b"\x1b");
+    assert!(!changes_of(&state).focused() && changes_of(&state).visible);
+    assert_eq!(paths_shown(&state), vec!["notes.txt"]);
+    let start = changes_of(&state).read_at.expect("read");
+    let name = wt.file_name().unwrap().to_str().unwrap().to_owned();
+    let index = repo.0.join(".git/worktrees").join(&name).join("index");
+    let mode = std::fs::metadata(&index).unwrap().permissions().mode();
+    let back = ModeBack(index.clone(), mode);
+    std::fs::set_permissions(&index, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&index).is_ok() {
+        // Run as root: nothing is unreadable.
+        return;
+    }
+    // Its own read, on the timer, cannot read the worktree: the set stays, marked stale.
+    let own_read = |state: &mut ClientShellState, at: u64| {
+        let read = tick(state, start + std::time::Duration::from_secs(at));
+        assert!(reads(&read), "a read at {at}s");
+        let scan = answer_pane_list(state, &read, &[&folder]);
+        run_scan(state, &scan);
+    };
+    own_read(&mut state, 11);
+    assert_eq!(paths_shown(&state), vec!["notes.txt"]);
+    let changes = changes_of(&state);
+    let set = &changes.sets[0];
+    assert!(set.label.ends_with("uncommitted"), "{}", set.label);
+    assert!(set.failed.is_some());
+    let error = changes.error.clone().expect("said");
+    assert!(error.starts_with(&format!("stale: {name}: ")), "{error}");
+    assert!(error.contains("index"), "git's own words: {error}");
+    assert_eq!(changes.stale_read.get(&set.key), Some(&start));
+    let panel = panel_text(&mut state);
+    // The long folder name cuts the label's own stale word: the header says it.
+    assert!(
+        panel.contains("stale: hall-changes-fresh-unread"),
+        "{panel}"
+    );
+    assert!(panel.contains("M notes.txt"), "{panel}");
+    assert!(!panel.contains("no changes in this hall"), "{panel}");
+    // Read again and failing again, its age counts from its last good read, never from the
+    // reads that failed: past the threshold it shows, while the rest of the list is fresh.
+    own_read(&mut state, 50);
+    tick(&mut state, start + std::time::Duration::from_secs(55));
+    let changes = changes_of(&state);
+    assert_eq!(changes.age.as_deref(), Some("55s"));
+    assert!(!changes.old, "the read itself is fresh");
+    assert!(panel_text(&mut state).contains("read 55s ago"));
+    // The index readable again: the next good read clears every stale word.
+    drop(back);
+    own_read(&mut state, 61);
+    let changes = changes_of(&state);
+    assert_eq!(paths_shown(&state), vec!["notes.txt"]);
+    assert_eq!(changes.sets[0].failed, None);
+    assert_eq!(changes.error, None);
+    assert!(changes.stale_read.is_empty());
+    assert_eq!(changes.age, None);
+    assert!(!panel_text(&mut state).contains("stale"));
+}
+
+#[test]
+fn a_set_git_cannot_read_on_r_keeps_its_entry_and_one_never_read_shows_why() {
+    let (mut state, _) = opened_with(sets());
+    let read = press(&mut state, b"r");
+    let scan = answer_pane_list(&mut state, &read, &[]);
+    let mut site = sets()[1].clone();
+    site.files.truncate(1);
+    let new = set("folder:/r/new", None, "new: uncommitted", None);
+    let read = vec![
+        failed(sets()[0].clone(), "fatal: bad object refs/heads/feat"),
+        site.clone(),
+        failed(new, "fatal: index file open failed: Permission denied"),
+    ];
+    state.receive_changes_scan(scan.generation, read);
+    let changes = changes_of(&state);
+    // The errand keeps its last good files, marked stale; the folder read updates as ever.
+    assert_eq!(changes.sets[0].files, sets()[0].files);
+    assert!(changes.sets[0].failed.is_some());
+    assert_eq!(changes.sets[1], site);
+    // One never read before shows, with why, not as nothing.
+    assert!(changes.sets[2].files.is_empty() && changes.sets[2].failed.is_some());
+    let error = changes.error.clone().expect("said");
+    assert!(
+        error.starts_with("stale: ansel-fix: fatal: bad object")
+            && error.contains("hall: fatal: index file open failed"),
+        "{error}"
+    );
+    let panel = panel_text(&mut state);
+    assert!(
+        panel.contains("hall: ansel-fix, 2 commits · stale"),
+        "{panel}"
+    );
+    assert!(panel.contains("cannot read: fatal"), "{panel}");
+    // A good read of them all clears it.
+    let read = press(&mut state, b"r");
+    let scan = answer_pane_list(&mut state, &read, &[]);
+    state.receive_changes_scan(scan.generation, sets());
+    assert_eq!(changes_of(&state).sets, sets());
+    assert_eq!(changes_of(&state).error, None);
+    assert!(!panel_text(&mut state).contains("stale"));
+}
+
+#[test]
+fn hiding_the_panel_while_its_own_read_waits_on_the_panes_scans_nothing() {
+    let (mut state, _) = opened_with(sets());
+    let read = tick(
+        &mut state,
+        std::time::Instant::now() + std::time::Duration::from_secs(11),
+    );
+    assert!(reads(&read));
+    assert!(changes_of(&state).auto.is_some());
+    press(&mut state, CTRL_SHIFT_G);
+    assert!(!changes_of(&state).visible);
+    assert_eq!(changes_of(&state).auto, None);
+    let (boot_id, request_id) = read
+        .actions
+        .iter()
+        .find_map(|action| match action {
+            ClientShellAction::Endpoint {
+                boot_id, request, ..
+            } if matches!(request.method, crate::api::schema::Method::PaneList(_)) => {
+                Some((boot_id.clone(), request.id.clone()))
+            }
+            _ => None,
+        })
+        .expect("the panes asked for");
+    let (_, actions) = state.handle_endpoint_result(
+        &boot_id,
+        &request_id,
+        Ok(crate::api::schema::ResponseResult::PaneList { panes: Vec::new() }),
+    );
+    assert!(scans(&actions).is_empty(), "a hidden panel reads nothing");
+}
+
+#[test]
+fn the_git_files_are_looked_at_off_the_ui_thread_one_look_at_a_time() {
+    let repo = repo_with_an_edit("look");
+    let folder = repo.0.to_str().unwrap().to_owned();
+    let mut state = opened_on(&[&folder]);
+    state.config.changes_refresh = None;
+    let start = std::time::Instant::now();
+    let first = tick(&mut state, start);
+    let looked = looks(&first);
+    assert_eq!(looked.len(), 1, "a look starts");
+    assert!(!looked[0].1.is_empty(), "with the files the read stamped");
+    assert!(changes_of(&state).looking);
+    git_in(&repo.0, &["add", "notes.txt"]);
+    // Its answer not in, the UI thread looks at nothing itself and starts no other look.
+    for second in [2, 3, 5] {
+        let outcome = tick(&mut state, start + std::time::Duration::from_secs(second));
+        assert!(looks(&outcome).is_empty(), "one look at a time ({second}s)");
+        assert!(!reads(&outcome), "no read with no answer ({second}s)");
+    }
+    // The answer comes: the index changed, so the next tick reads.
+    let (id, watch) = looked[0].clone();
+    state.receive_changes_look(id, crate::client::changes::watch_changed(&watch));
+    assert!(!changes_of(&state).looking);
+    let read = tick(&mut state, start + std::time::Duration::from_secs(6));
+    assert!(reads(&read), "the index changed");
+    let scan = answer_pane_list(&mut state, &read, &[&folder]);
+    run_scan(&mut state, &scan);
+    // A late answer about the files of the read before is not acted on.
+    state.receive_changes_look(id, true);
+    assert!(!changes_of(&state).rerun);
+    // Hidden with a look in flight, no other starts when shown again until it is in.
+    let shown = tick(&mut state, start + std::time::Duration::from_secs(8));
+    let (id, _) = looks(&shown)[0].clone();
+    press(&mut state, CTRL_SHIFT_G);
+    press(&mut state, CTRL_SHIFT_G);
+    assert!(changes_of(&state).looking);
+    state.receive_changes_look(id, false);
+    assert!(!changes_of(&state).looking);
 }

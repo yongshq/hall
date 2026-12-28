@@ -59,6 +59,9 @@ pub(super) fn dispatch_client_shell_actions(
             shell::ClientShellAction::ChangesSearch(request) => {
                 changes::spawn_search(request, event_tx.clone());
             }
+            shell::ClientShellAction::ChangesLook { id, watch } => {
+                changes::spawn_look(id, watch, event_tx.clone());
+            }
             shell::ClientShellAction::ReplayMouse(events) => replay_mouse.extend(events),
             shell::ClientShellAction::Keybind(action) => {
                 debug!(

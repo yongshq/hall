@@ -390,9 +390,10 @@ The Changes panel reads git again on its own while it shows, says how old a read
 
 | File | Change |
 |---|---|
-| `src/client/mod.rs` | Each tick of the client loop gives the panel its turn to read on its own; a read of the listing sets its note again and marks a change of what it reads; a scan's result carries the git files it stamped, and a failed scan says so. |
-| `src/client/events.rs` | `ChangesScanned` carries the git files a scan stamped; `ChangesScanFailed`. |
-| `src/client/shell/state.rs` | `changes_refresh`, from `[changes] refresh_interval_ms`. |
+| `src/client/mod.rs` | Each tick of the client loop gives the panel its turn to read on its own; a read of the listing sets its note again and marks a change of what it reads; a scan's result carries the git files it stamped, and a failed scan says so; the answer of a look at the git files, made off the UI thread, goes to the panel. |
+| `src/client/events.rs` | `ChangesScanned` carries the git files a scan stamped; `ChangesScanFailed`; `ChangesLooked`, whether a look at the git files found one changed. |
+| `src/client/shell/state.rs` | `changes_refresh`, from `[changes] refresh_interval_ms`; the `ChangesLook` shell action. |
+| `src/client/shell_runtime.rs` | The `ChangesLook` shell action looks at the panel's git files on a thread of its own, so the UI thread never stats them. |
 | `src/client/shell/config.rs` | Reads `[changes]` at start and on every reload. |
 | `src/config/model.rs` | `[changes]` (`ChangesConfig`): `refresh_interval_ms`, default 10000. |
 | `src/config/io.rs` | `changes` is a known section, read on a reload as the others are. |
@@ -400,4 +401,4 @@ The Changes panel reads git again on its own while it shows, says how old a read
 | `src/workspace.rs` | Exports `git_worktree_info` and `GitWorktreeInfo` to the crate, for the panel's watch of each repository's git files. |
 | `src/workspace/git/mod.rs` | The same, from `discovery`. |
 | `docs/next/website/src/data/config-reference.json` | `changes.refresh_interval_ms`. |
-| `docs/next/website/src/content/docs/keyboard.mdx` | The panel reads on its own while it shows, keeps the selection, the preview's place and the search, says how old an old read is and dims it, and says when a read of its own failed; the listing's note follows every read of the listing. |
+| `docs/next/website/src/content/docs/keyboard.mdx` | The panel reads on its own while it shows, keeps the selection, the preview's place and the search, says how old an old read is and dims it, and says when a read of its own failed; the listing's note follows every read of the listing. A repository git cannot read keeps its last good set, marked stale and dimmed, or shows why, never no changes. |

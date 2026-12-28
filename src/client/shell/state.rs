@@ -337,6 +337,12 @@ pub(crate) enum ClientShellAction {
     ChangesIndex(crate::client::changes::ChangesIndexRequest),
     /// hall: run the Changes panel's search off the UI thread, when it is too big for a key.
     ChangesSearch(crate::client::changes::ChangesSearchRequest),
+    /// hall: look at the Changes panel's git files off the UI thread, for whether one changed.
+    ChangesLook {
+        /// Which of the panel's watches it is (`receive_changes_look`).
+        id: u64,
+        watch: crate::client::changes::GitWatch,
+    },
 }
 
 #[derive(Default)]

@@ -126,9 +126,35 @@ pub(crate) struct ChangeSet {
     /// working tree file's size and time. Two reads of a set that are equal, this with them,
     /// show the same diff, so a read on the panel's own keeps the diffs and lines it has.
     pub(crate) stamp: u64,
+    /// Git failed reading this set, and why: the scan gives it with no files, and the panel
+    /// shows in its place the set's last good entry, marked stale, or, with none, the set and
+    /// why, never nothing.
+    pub(crate) failed: Option<String>,
 }
 
 impl ChangeSet {
+    /// The set's name as the panel's stale word gives it: the errand, or the repository's
+    /// folder.
+    pub(crate) fn name(&self) -> String {
+        match self.key.strip_prefix("errand:") {
+            Some(id) => id.to_owned(),
+            None => dir_name(self.source.dir()),
+        }
+    }
+
+    /// The two read the same, whatever either says about a failed read.
+    pub(crate) fn same_read(&self, other: &Self) -> bool {
+        self.key == other.key
+            && self.group == other.group
+            && self.label == other.label
+            && self.state == other.state
+            && self.source == other.source
+            && self.copy == other.copy
+            && self.files == other.files
+            && self.more_files == other.more_files
+            && self.stamp == other.stamp
+    }
+
     /// Where a file of this set is diffed: an uncommitted one in the errand's copy.
     pub(crate) fn source_of(&self, file: &ChangedFile) -> Option<&ChangeSource> {
         if file.uncommitted {
@@ -1206,6 +1232,20 @@ pub(crate) fn watch_changed(watch: &GitWatch) -> bool {
     watch.iter().any(|(path, stamp)| file_stamp(path) != *stamp)
 }
 
+/// Looks at the git files of the panel's watch `id` on a thread of its own, so a stat that
+/// hangs (a network mount that does not answer) holds that thread and never the UI's, and
+/// sends whether one changed to the client loop.
+pub(crate) fn spawn_look(
+    id: u64,
+    watch: GitWatch,
+    event_tx: tokio::sync::mpsc::Sender<ClientLoopEvent>,
+) {
+    std::thread::spawn(move || {
+        let changed = watch_changed(&watch);
+        let _ = event_tx.blocking_send(ClientLoopEvent::ChangesLooked(id, changed));
+    });
+}
+
 /// A hash of what a set's diff is read from: `tips` (the commits its ends name) and each of
 /// `files`, read from the working tree at `root`, with its size and time.
 fn set_stamp<'a>(
@@ -1243,12 +1283,15 @@ pub(crate) fn spawn_diff(
 }
 
 /// Every set with changes: the errands' first, in the order asked, then each folder's
-/// repository, once, unless an errand covers it.
+/// repository, once, unless an errand covers it. A set git failed to read is given in its place
+/// with no files and why (`ChangeSet::failed`), never left out as though it had no changes.
 pub(crate) fn scan(request: &ChangesScanRequest) -> Vec<ChangeSet> {
     let mut sets = Vec::new();
     for errand in &request.errands {
-        if let Some(set) = errand_set(errand) {
-            sets.push(set);
+        match errand_set(errand) {
+            Ok(Some(set)) => sets.push(set),
+            Ok(None) => {}
+            Err(reason) => sets.push(failed_errand_set(errand, reason)),
         }
     }
     let exclude: Vec<PathBuf> = request
@@ -1267,34 +1310,82 @@ pub(crate) fn scan(request: &ChangesScanRequest) -> Vec<ChangeSet> {
         roots.push(root);
     }
     for root in roots {
-        if let Some(set) = folder_set(&root) {
-            sets.push(set);
+        match folder_set(&root) {
+            Ok(Some(set)) => sets.push(set),
+            Ok(None) => {}
+            Err(reason) => sets.push(failed_folder_set(&root, reason)),
         }
     }
     sets
 }
 
+/// An errand's set git failed to read: no files, and why.
+fn failed_errand_set(errand: &ErrandSource, reason: String) -> ChangeSet {
+    ChangeSet {
+        key: format!("errand:{}", errand.id),
+        group: errand.group.clone(),
+        label: format!("{}: {}", dir_name(&errand.repo), errand.id),
+        state: Some(errand.state.clone()),
+        source: ChangeSource::Branch {
+            repo: errand.repo.clone(),
+            base: errand.base.clone(),
+            branch: errand.branch.clone(),
+        },
+        copy: None,
+        files: Vec::new(),
+        more_files: 0,
+        stamp: 0,
+        failed: Some(reason),
+    }
+}
+
+/// A repository's set git failed to read: no files, and why.
+fn failed_folder_set(root: &Path, reason: String) -> ChangeSet {
+    ChangeSet {
+        key: format!("folder:{}", root.display()),
+        group: None,
+        label: format!("{}: uncommitted", dir_name(root)),
+        state: None,
+        source: ChangeSource::Worktree {
+            root: root.to_path_buf(),
+            head: "HEAD".to_owned(),
+        },
+        copy: None,
+        files: Vec::new(),
+        more_files: 0,
+        stamp: 0,
+        failed: Some(reason),
+    }
+}
+
 /// An errand's set: its branch's commits since it forked off its base, then its copy's
 /// uncommitted edits, each part sorted by path. A set with neither is none. A landed errand has
-/// no commits to show, wherever it landed, so only its copy's edits count.
-fn errand_set(errand: &ErrandSource) -> Option<ChangeSet> {
+/// no commits to show, wherever it landed, so only its copy's edits count. Git failing on
+/// either part, in a repository that is there, is an error, not a set with no changes.
+fn errand_set(errand: &ErrandSource) -> Result<Option<ChangeSet>, String> {
     let repo = &errand.repo;
     let source = ChangeSource::Branch {
         repo: repo.clone(),
         base: errand.base.clone(),
         branch: errand.branch.clone(),
     };
-    let (commits, mut files, mut tips) = if errand.landed {
+    // A repository that is gone, or none, has no commits to show, as a gone copy has no edits:
+    // git fails on what is there, not on what is not.
+    let gone = crate::workspace::git_status_cache_key(repo).is_none();
+    let (commits, mut files, mut tips) = if errand.landed || gone {
         (0, Vec::new(), Vec::new())
     } else {
-        branch_files(errand, &source).unwrap_or_default()
+        branch_files(errand, &source)?.unwrap_or_default()
     };
     // A copy that is gone, or no repository, leaves the commits alone.
-    let copy = errand
+    let copy = match errand
         .copy
         .as_deref()
         .and_then(crate::workspace::git_status_cache_key)
-        .and_then(|root| worktree_files(&root));
+    {
+        Some(root) => worktree_files(&root)?,
+        None => None,
+    };
     let copy_source = copy.as_ref().map(|(source, _, _)| source.clone());
     if let Some((_, copy_files, head)) = copy {
         tips.push(head);
@@ -1306,7 +1397,7 @@ fn errand_set(errand: &ErrandSource) -> Option<ChangeSet> {
     let more_files = files.len().saturating_sub(MAX_FILES);
     files.truncate(MAX_FILES);
     if files.is_empty() {
-        return None;
+        return Ok(None);
     }
     if let Some(copy) = &copy_source {
         fill_untracked_counts(copy, &mut files);
@@ -1331,7 +1422,7 @@ fn errand_set(errand: &ErrandSource) -> Option<ChangeSet> {
             if commits == 1 { "" } else { "s" }
         )
     };
-    Some(ChangeSet {
+    Ok(Some(ChangeSet {
         key: format!("errand:{}", errand.id),
         group: errand.group.clone(),
         label,
@@ -1341,59 +1432,60 @@ fn errand_set(errand: &ErrandSource) -> Option<ChangeSet> {
         files,
         more_files,
         stamp,
-    })
+        failed: None,
+    }))
 }
+
+/// A branch's commits of its own, the files they change and the commits its two ends name.
+type BranchFiles = (usize, Vec<ChangedFile>, Vec<String>);
 
 /// How many commits a branch holds that its base does not, the files they change, and the
 /// commits its two ends name; none when either end names no commit (a branch dropped since the
-/// listing was read).
+/// listing was read) or it has no commit of its own. Git failing is an error.
 fn branch_files(
     errand: &ErrandSource,
     source: &ChangeSource,
-) -> Option<(usize, Vec<ChangedFile>, Vec<String>)> {
+) -> Result<Option<BranchFiles>, String> {
     let repo = &errand.repo;
     let mut tips = Vec::new();
     for name in [&errand.branch, &errand.base] {
-        let tip = git(
-            repo,
-            &[
-                "rev-parse",
-                "--verify",
-                "--quiet",
-                &format!("{name}^{{commit}}"),
-            ],
-        )
-        .ok()?;
-        tips.push(String::from_utf8_lossy(&tip).trim().to_owned());
+        let Some(tip) = git_commit(repo, name)? else {
+            return Ok(None);
+        };
+        tips.push(tip);
     }
-    let commits = git(
+    let out = git(
         repo,
         &[
             "rev-list",
             "--count",
             &format!("{}..{}", errand.base, errand.branch),
         ],
-    )
-    .ok()
-    .and_then(|out| String::from_utf8_lossy(&out).trim().parse::<usize>().ok())?;
+    )?;
+    let commits = String::from_utf8_lossy(&out)
+        .trim()
+        .parse::<usize>()
+        .map_err(|_| "git rev-list gave no count".to_owned())?;
     if commits == 0 {
         // Landed: every commit is already on the base.
-        return None;
+        return Ok(None);
     }
-    let files = tracked_files(source).ok()?;
+    let files = tracked_files(source)?;
     if files.is_empty() {
-        return None;
+        return Ok(None);
     }
-    Some((commits, files, tips))
+    Ok(Some((commits, files, tips)))
 }
 
-fn folder_set(root: &Path) -> Option<ChangeSet> {
-    let (source, mut files, head) = worktree_files(root)?;
+fn folder_set(root: &Path) -> Result<Option<ChangeSet>, String> {
+    let Some((source, mut files, head)) = worktree_files(root)? else {
+        return Ok(None);
+    };
     let more_files = files.len().saturating_sub(MAX_FILES);
     files.truncate(MAX_FILES);
     fill_untracked_counts(&source, &mut files);
     let stamp = set_stamp(&[&head], Some(root), files.iter());
-    Some(ChangeSet {
+    Ok(Some(ChangeSet {
         key: format!("folder:{}", root.display()),
         group: None,
         label: format!("{}: uncommitted", dir_name(root)),
@@ -1403,29 +1495,30 @@ fn folder_set(root: &Path) -> Option<ChangeSet> {
         files,
         more_files,
         stamp,
-    })
+        failed: None,
+    }))
 }
 
+/// A working tree's source, its changed files and the commit its HEAD names.
+type WorktreeFiles = (ChangeSource, Vec<ChangedFile>, String);
+
 /// A working tree's uncommitted edits against its HEAD, untracked files among them, sorted by
-/// path, and the commit HEAD names (none before the first); none when it has no edit.
+/// path, and the commit HEAD names (none before the first); none when it has no edit, an error
+/// when git fails (an index it cannot read, say), which is not the same.
 /// Untracked files' line counts are left to `fill_untracked_counts`, so only those listed are
 /// read.
-fn worktree_files(root: &Path) -> Option<(ChangeSource, Vec<ChangedFile>, String)> {
+fn worktree_files(root: &Path) -> Result<Option<WorktreeFiles>, String> {
     let porcelain = git_capped(
         root,
         &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
         MAX_LIST_BYTES,
-    )
-    .ok()?
+    )?
     .0;
     let entries = parse_porcelain(&porcelain);
     if entries.is_empty() {
-        return None;
+        return Ok(None);
     }
-    let tip = git(root, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
-        .ok()
-        .map(|out| String::from_utf8_lossy(&out).trim().to_owned())
-        .filter(|head| !head.is_empty());
+    let tip = git_commit(root, "HEAD")?;
     let head = tip
         .as_ref()
         .map_or_else(|| EMPTY_TREE.to_owned(), |_| "HEAD".to_owned());
@@ -1433,7 +1526,7 @@ fn worktree_files(root: &Path) -> Option<(ChangeSource, Vec<ChangedFile>, String
         root: root.to_path_buf(),
         head,
     };
-    let mut files = tracked_files(&source).unwrap_or_default();
+    let mut files = tracked_files(&source)?;
     files.extend(
         entries
             .iter()
@@ -1450,10 +1543,10 @@ fn worktree_files(root: &Path) -> Option<(ChangeSource, Vec<ChangedFile>, String
             }),
     );
     if files.is_empty() {
-        return None;
+        return Ok(None);
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
-    Some((source, files, tip.unwrap_or_default()))
+    Ok(Some((source, files, tip.unwrap_or_default())))
 }
 
 /// Reads the line counts of the untracked files listed, each in the working tree of `source`
@@ -1788,9 +1881,51 @@ fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     git_capped(dir, args, MAX_LIST_BYTES).map(|(out, _)| out)
 }
 
+/// The commit `name` names in the repository at `dir`, none when it names none (a branch
+/// dropped, HEAD before the first commit); an error when git fails otherwise (no repository it
+/// can read, a spawn that failed), which is not the same.
+fn git_commit(dir: &Path, name: &str) -> Result<Option<String>, String> {
+    let rev = format!("{name}^{{commit}}");
+    let args = ["rev-parse", "--verify", "--quiet", &rev];
+    match git_run(dir, &args, MAX_LIST_BYTES) {
+        Ok((out, _)) => {
+            let tip = String::from_utf8_lossy(&out).trim().to_owned();
+            Ok((!tip.is_empty()).then_some(tip))
+        }
+        // `--verify --quiet` exits 1, saying nothing, for a name that names no commit; git's
+        // own failures exit 128.
+        Err(GitFailure {
+            code: Some(1),
+            reason,
+        }) if reason.is_none() => Ok(None),
+        Err(failure) => Err(failure.into()),
+    }
+}
+
+/// Why a git command failed: its exit code (none when it did not run or was killed) and the
+/// first line it printed on stderr, if any.
+struct GitFailure {
+    code: Option<i32>,
+    reason: Option<String>,
+}
+
+impl From<GitFailure> for String {
+    fn from(failure: GitFailure) -> Self {
+        failure.reason.unwrap_or_else(|| "git failed".to_owned())
+    }
+}
+
 /// Runs a git command and reads at most `cap` bytes of what it prints; true when it printed
 /// more, in which case it is killed rather than read to its end.
 fn git_capped(dir: &Path, args: &[&str], cap: usize) -> Result<(Vec<u8>, bool), String> {
+    git_run(dir, args, cap).map_err(String::from)
+}
+
+fn git_run(dir: &Path, args: &[&str], cap: usize) -> Result<(Vec<u8>, bool), GitFailure> {
+    let spawned = |error: std::io::Error| GitFailure {
+        code: None,
+        reason: Some(format!("git: {error}")),
+    };
     #[cfg(test)]
     {
         GIT_RUNS.with(|runs| runs.set(runs.get() + 1));
@@ -1802,7 +1937,7 @@ fn git_capped(dir: &Path, args: &[&str], cap: usize) -> Result<(Vec<u8>, bool), 
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|error| format!("git: {error}"))?;
+        .map_err(spawned)?;
     let mut out = Vec::new();
     let stdout = child.stdout.take().expect("piped stdout");
     let read = stdout.take(cap as u64 + 1).read_to_end(&mut out);
@@ -1817,18 +1952,19 @@ fn git_capped(dir: &Path, args: &[&str], cap: usize) -> Result<(Vec<u8>, bool), 
     if let Some(mut stderr) = child.stderr.take() {
         let _ = (&mut stderr).take(64 << 10).read_to_end(&mut err);
     }
-    let status = child.wait().map_err(|error| format!("git: {error}"))?;
-    read.map_err(|error| format!("git: {error}"))?;
+    let status = child.wait().map_err(spawned)?;
+    read.map_err(spawned)?;
     if status.success() {
         Ok((out, false))
     } else {
         let reason = String::from_utf8_lossy(&err)
             .lines()
             .find(|line| !line.trim().is_empty())
-            .unwrap_or("git failed")
-            .trim()
-            .to_owned();
-        Err(reason)
+            .map(|line| line.trim().to_owned());
+        Err(GitFailure {
+            code: status.code(),
+            reason,
+        })
     }
 }
 
@@ -2456,6 +2592,159 @@ mod tests {
             ..ChangesScanRequest::default()
         };
         assert!(scan(&request).is_empty());
+    }
+
+    /// Makes a file unreadable until dropped, when its mode is put back.
+    #[cfg(unix)]
+    struct Unreadable(PathBuf, u32);
+
+    #[cfg(unix)]
+    impl Unreadable {
+        fn new(path: PathBuf) -> Self {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+            Self(path, mode)
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for Unreadable {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(self.1));
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_set_git_fails_to_read_is_given_with_why_never_left_out() {
+        let base = fixture("failed");
+        let repo = repo(&base.0);
+        write(&repo, "src/lib.rs", b"edited\n");
+        run(&repo, &["add", "src/lib.rs"]);
+        run(&repo, &["branch", "feat/work"]);
+        let copy = base.0.join("copy");
+        run(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                copy.to_str().unwrap(),
+                "feat/work",
+            ],
+        );
+        write(&copy, "src/lib.rs", b"copy\n");
+        let request = ChangesScanRequest {
+            generation: 1,
+            errands: vec![
+                ErrandSource {
+                    copy: Some(copy.clone()),
+                    ..errand(&repo, "feat/work")
+                },
+                // A branch gone since the listing was read is still no set, not a failure.
+                ErrandSource {
+                    id: "gone".into(),
+                    ..errand(&repo, "feat/gone")
+                },
+            ],
+            folders: vec![repo.clone()],
+            exclude: vec![copy.clone()],
+        };
+        let good = scan(&request);
+        assert_eq!(good.len(), 2, "{good:?}");
+        assert!(good.iter().all(|set| set.failed.is_none()));
+        let index = Unreadable::new(repo.join(".git/index"));
+        if std::fs::read(&index.0).is_ok() {
+            // Run as root: nothing is unreadable.
+            return;
+        }
+        let copy_index = Unreadable::new(repo.join(".git/worktrees/copy/index"));
+        let sets = scan(&request);
+        let keys: Vec<_> = sets.iter().map(|set| set.key.as_str()).collect();
+        assert_eq!(
+            keys,
+            vec!["errand:ansel-fix", &format!("folder:{}", repo.display())],
+            "each in its place: {sets:?}"
+        );
+        for set in &sets {
+            let reason = set.failed.as_deref().expect("failed");
+            assert!(reason.contains("index"), "git's own words: {reason}");
+            assert!(set.files.is_empty());
+        }
+        assert_eq!(sets[0].name(), "ansel-fix");
+        assert_eq!(sets[1].name(), "holding");
+        drop((index, copy_index));
+        let again = scan(&request);
+        assert!(again.iter().all(|set| set.failed.is_none()), "{again:?}");
+        assert_eq!(again.len(), 2);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_branch_git_cannot_read_is_a_failure_and_one_it_cannot_find_or_gone_is_none() {
+        let base = fixture("unread");
+        let repo = repo(&base.0);
+        run(&repo, &["checkout", "--quiet", "-b", "feat/work"]);
+        write(&repo, "src/lib.rs", b"branch\n");
+        run(&repo, &["commit", "--quiet", "-am", "work"]);
+        run(&repo, &["checkout", "--quiet", "main"]);
+        assert_eq!(git_commit(&repo, "feat/gone"), Ok(None));
+        let tip = git_commit(&repo, "feat/work").unwrap().expect("a commit");
+        // A repository that is not there: no set, as a gone copy is none.
+        let missing = base.0.join("no-repository");
+        std::fs::create_dir_all(&missing).unwrap();
+        let request = ChangesScanRequest {
+            generation: 1,
+            errands: vec![errand(&repo, "feat/work"), errand(&missing, "feat/work")],
+            ..ChangesScanRequest::default()
+        };
+        let good = scan(&request);
+        assert_eq!(good.len(), 1, "{good:?}");
+        assert_eq!(good[0].failed, None);
+        // The branch's commit unreadable: git fails, and the set says so.
+        let objects = Unreadable::new(repo.join(".git/objects").join(&tip[..2]));
+        if std::fs::read_dir(&objects.0).is_ok() {
+            // Run as root: nothing is unreadable.
+            return;
+        }
+        assert!(git_commit(&repo, "feat/work").is_err());
+        let sets = scan(&request);
+        assert_eq!(sets.len(), 1, "{sets:?}");
+        assert!(sets[0].files.is_empty());
+        assert!(
+            sets[0]
+                .failed
+                .as_deref()
+                .is_some_and(|reason| reason.contains("Permission denied")),
+            "{sets:?}"
+        );
+    }
+
+    #[test]
+    fn a_look_runs_off_the_ui_thread_and_sends_whether_a_git_file_changed() {
+        let base = fixture("look");
+        let repo = repo(&base.0);
+        let request = ChangesScanRequest {
+            generation: 1,
+            folders: vec![repo.clone()],
+            ..ChangesScanRequest::default()
+        };
+        let watch = watch_stamps(&request);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        spawn_look(7, watch.clone(), tx.clone());
+        assert!(matches!(
+            rx.blocking_recv(),
+            Some(ClientLoopEvent::ChangesLooked(7, false))
+        ));
+        write(&repo, "new.txt", b"new\n");
+        run(&repo, &["add", "new.txt"]);
+        spawn_look(8, watch, tx);
+        assert!(matches!(
+            rx.blocking_recv(),
+            Some(ClientLoopEvent::ChangesLooked(8, true))
+        ));
     }
 
     #[test]

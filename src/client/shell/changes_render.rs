@@ -191,7 +191,7 @@ pub(crate) fn render_changes_panel(
         body.height -= 1;
     }
     let (scroll, rows) = render_panel_list(b, body, o, base, p);
-    if o.age.is_some() {
+    if o.old {
         b.set_style(body, Style::default().add_modifier(Modifier::DIM));
     }
     render.list_scroll = scroll;
@@ -459,9 +459,21 @@ fn render_panel_list(
     }
     let width = body.width as usize;
     let list_focused = o.focus == ChangesFocus::List;
+    // The set each row is of, so a set git could not read is dimmed whole.
+    let mut row_set = None;
+    for row in rows.iter().take(offset) {
+        if let PanelRow::Label(index) = row {
+            row_set = Some(*index);
+        }
+    }
     for (line, row) in rows.iter().skip(offset).take(height).enumerate() {
         let y = body.y + line as u16;
         let rect = Rect::new(body.x, y, body.width, 1);
+        match row {
+            PanelRow::Group(_) => row_set = None,
+            PanelRow::Label(index) => row_set = Some(*index),
+            _ => {}
+        }
         match row {
             PanelRow::Group(name) => {
                 let (text, style) = match name {
@@ -479,13 +491,20 @@ fn render_panel_list(
             }
             PanelRow::Label(index) => {
                 let set = &o.sets[*index];
+                // A set git could not read shows its last good entry, said to be stale.
+                let (label, color) = match &set.failed {
+                    Some(_) if !set.files.is_empty() => {
+                        (format!("  {} · stale", set.label), p.yellow)
+                    }
+                    _ => (format!("  {}", set.label), p.text),
+                };
                 put_text(
                     b,
                     rect.x,
                     y,
                     rect.width,
-                    &fit_end(&format!("  {}", set.label), width),
-                    base.fg(p.text),
+                    &fit_end(&label, width),
+                    base.fg(color),
                 );
             }
             PanelRow::Detail(index) => render_set_detail(b, rect, o, *index, base, p),
@@ -521,6 +540,9 @@ fn render_panel_list(
                 base.fg(p.overlay0),
             ),
         }
+        if row_set.is_some_and(|index| o.sets[index].failed.is_some()) {
+            b.set_style(rect, Style::default().add_modifier(Modifier::DIM));
+        }
     }
     (offset, hits)
 }
@@ -537,6 +559,18 @@ fn render_set_detail(
     p: &Palette,
 ) {
     let set = &o.sets[index];
+    // A set git could not read, with no good entry to show: why, never `0 files`.
+    if let Some(reason) = set.failed.as_deref().filter(|_| set.files.is_empty()) {
+        put_text(
+            b,
+            rect.x,
+            rect.y,
+            rect.width,
+            &fit_end(&format!("    cannot read: {reason}"), rect.width as usize),
+            style.fg(p.yellow),
+        );
+        return;
+    }
     let right = rect.right();
     let mut x = rect.x + 4.min(rect.width);
     let count = set.files.len() + set.more_files;
@@ -1282,6 +1316,7 @@ mod tests {
                 },
                 copy: None,
                 stamp: 0,
+                failed: None,
                 files: vec![ChangedFile {
                     path: "a.rs".into(),
                     old_path: None,
@@ -1342,6 +1377,7 @@ mod tests {
         let draw = |age: Option<&str>, width: u16| {
             let panel = ClientChangesPanel {
                 age: age.map(str::to_owned),
+                old: age.is_some(),
                 sets: vec![ChangeSet {
                     key: "folder:/r".into(),
                     group: None,
@@ -1364,6 +1400,7 @@ mod tests {
                     }],
                     more_files: 0,
                     stamp: 0,
+                    failed: None,
                 }],
                 ..ClientChangesPanel::default()
             };
@@ -1392,6 +1429,76 @@ mod tests {
         // Narrow, the age keeps what it means.
         let (rows, _) = draw(Some("1h 20m"), 26);
         assert!(rows[2].contains("read 1h 20m ago"), "{rows:?}");
+    }
+
+    #[test]
+    fn a_set_git_could_not_read_is_dimmed_and_said_stale_and_one_never_read_says_why() {
+        use crate::client::changes::{ChangeSet, ChangeSource, ChangedFile};
+        let p = Palette::catppuccin();
+        let set = |key: &str, label: &str, path: &str, failed: Option<&str>| ChangeSet {
+            key: key.into(),
+            group: None,
+            label: label.into(),
+            state: None,
+            source: ChangeSource::Worktree {
+                root: "/r".into(),
+                head: "HEAD".into(),
+            },
+            copy: None,
+            files: (!path.is_empty())
+                .then(|| ChangedFile {
+                    path: path.into(),
+                    old_path: None,
+                    status: 'M',
+                    added: Some(1),
+                    removed: Some(1),
+                    untracked: false,
+                    uncommitted: false,
+                    special: None,
+                })
+                .into_iter()
+                .collect(),
+            more_files: 0,
+            stamp: 0,
+            failed: failed.map(str::to_owned),
+        };
+        let panel = ClientChangesPanel {
+            error: Some("stale: wt: fatal: index".into()),
+            sets: vec![
+                set(
+                    "folder:/wt",
+                    "wt: uncommitted",
+                    "notes.txt",
+                    Some("fatal: index"),
+                ),
+                set("folder:/ok", "ok: uncommitted", "fresh.txt", None),
+                set("folder:/new", "new: uncommitted", "", Some("fatal: index")),
+            ],
+            ..ClientChangesPanel::default()
+        };
+        let (width, height) = (40, 16);
+        let area = Rect::new(0, 0, width, height);
+        let mut b = Buffer::empty(area);
+        render_changes_panel(&mut b, area, None, &panel, None, &p);
+        let rows: Vec<String> = (0..height)
+            .map(|y| (0..width).map(|x| b[(x, y)].symbol().to_owned()).collect())
+            .collect();
+        let row = |text: &str| {
+            rows.iter()
+                .position(|row| row.contains(text))
+                .unwrap_or_else(|| panic!("{text}: {rows:#?}"))
+        };
+        let dim =
+            |y: usize| (1..width - 1).all(|x| b[(x, y as u16)].modifier.contains(Modifier::DIM));
+        assert!(rows[1].contains("stale: wt: fatal: index"), "{rows:#?}");
+        assert!(rows[row("wt: uncommitted")].contains("· stale"));
+        assert!(dim(row("wt: uncommitted")) && dim(row("notes.txt")));
+        assert!(!dim(row("ok: uncommitted")) && !dim(row("fresh.txt")));
+        assert!(!rows[row("ok: uncommitted")].contains("stale"));
+        // Never read: why, in place of a count that would read as nothing changed.
+        let why = row("cannot read: fatal: index");
+        assert_eq!(why, row("new: uncommitted") + 1);
+        assert!(!rows[why].contains("0 files"));
     }
 
     fn file_row(path: &str, width: u16, hit: Option<ChangesHit>) -> String {
@@ -1482,6 +1589,7 @@ mod tests {
                 files,
                 more_files: 0,
                 stamp: 0,
+                failed: None,
             }],
             ..ClientChangesPanel::default()
         };

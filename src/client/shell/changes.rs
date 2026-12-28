@@ -59,10 +59,18 @@ pub(crate) struct ClientChangesPanel {
     /// A word on what the panel could not look at, from the listing: set again from every
     /// read of the listing, not only at a scan.
     pub(crate) note: Option<String>,
-    /// Why the last read failed; the sets shown are the last good read's.
+    /// Why the last read failed, or which sets it could not read (`stale: <set>: <why>`); the
+    /// sets shown, or those sets, are the last good read's.
     pub(crate) error: Option<String>,
-    /// When the read whose sets show started; none before the first.
+    /// When the read whose sets show started; none before the first. A set git failed to read
+    /// since keeps its own (`stale_read`).
     pub(crate) read_at: Option<Instant>,
+    /// The sets the last read could not read that show their last good entry, each with when
+    /// that entry was read: the age counts from the oldest, and those sets stay dimmed until a
+    /// read of them is good.
+    pub(crate) stale_read: HashMap<String, Instant>,
+    /// The read whose sets show is old: the whole list dims (`age`).
+    pub(crate) old: bool,
     /// When the read the liege asked for (shown, focused, `r`) that runs started.
     pub(crate) scan_started: Option<Instant>,
     /// When the last read of either kind started, which the timer counts from.
@@ -79,6 +87,11 @@ pub(crate) struct ClientChangesPanel {
     pub(crate) read_errands: Option<(Vec<ErrandSource>, Vec<PathBuf>)>,
     /// The git files of the repositories the last read looked at, as they were stamped then.
     pub(crate) watch: GitWatch,
+    /// Counts each `watch` taken, so a look at one replaced since is not acted on.
+    pub(crate) watch_id: u64,
+    /// A look at the git files runs off the UI thread: no other starts until it is in, hidden
+    /// or not, so a look stuck on a hung mount never piles up more.
+    pub(crate) looking: bool,
     /// When the panel looks at the git files and its timer next.
     pub(crate) next_look: Option<Instant>,
     /// How long ago the sets shown were read, once that is older than the panel reads on its
@@ -151,6 +164,48 @@ impl ClientChangesPanel {
             source: set.source_of(file)?.clone(),
             file: file.clone(),
         })
+    }
+
+    /// A read's sets as the panel shows them, the read started at `started`, its own or one
+    /// asked for alike: a set git failed to read keeps its last good entry, marked stale with
+    /// when that was read, or, with none, shows with why; never as though it had no changes.
+    /// The panel's error names each such set, and its age and dim start again only when none
+    /// is left.
+    fn take_read(&mut self, sets: Vec<ChangeSet>, started: Option<Instant>) -> Vec<ChangeSet> {
+        let mut stale = HashMap::new();
+        let mut words = Vec::new();
+        let sets = sets
+            .into_iter()
+            .map(|set| {
+                let Some(reason) = set.failed.clone() else {
+                    return set;
+                };
+                words.push(format!("{}: {reason}", set.name()));
+                let Some(before) = self
+                    .sets
+                    .iter()
+                    .find(|before| before.key == set.key && !before.files.is_empty())
+                else {
+                    return set;
+                };
+                let read = self.stale_read.get(&set.key).copied().or(self.read_at);
+                if let Some(read) = read {
+                    stale.insert(set.key.clone(), read);
+                }
+                ChangeSet {
+                    failed: Some(reason),
+                    ..before.clone()
+                }
+            })
+            .collect();
+        self.error = (!words.is_empty()).then(|| format!("stale: {}", words.join("; ")));
+        self.read_at = started;
+        self.old = false;
+        if stale.is_empty() {
+            self.age = None;
+        }
+        self.stale_read = stale;
+        sets
     }
 }
 
@@ -360,7 +415,9 @@ impl ClientShellState {
         self.set_changes_visible(false, outcome);
         // Hidden, the panel keeps no diff and no index: the next show reads git again.
         self.changes.forget_search();
-        // Nor does it read on its own: no look, no timer, no read waiting.
+        // Nor does it read on its own: no look, no timer, no read waiting, and its own read
+        // under way, if one is, scans nothing when the server's panes come.
+        self.changes.auto = None;
         self.changes.rerun = false;
         self.changes.listing_changed = false;
         self.changes.next_look = None;
@@ -511,21 +568,32 @@ impl ClientShellState {
     }
 
     /// The panel's own reads, at each tick of the client loop while it is shown, focused or
-    /// not: once a second it looks at its repositories' git files (no git process) and its
-    /// timer (`[changes] refresh_interval_ms`), and reads again when a file changed, the timer
-    /// is due or the listing changed what it looks at. One read at a time: a reason that comes
-    /// while one runs reads once more after it. The age it shows is kept up to date too.
+    /// not: once a second it looks at its timer (`[changes] refresh_interval_ms`) and has its
+    /// repositories' git files looked at off the UI thread (no git process, one look at a
+    /// time: `receive_changes_look`), and reads again when a file changed, the timer is due or
+    /// the listing changed what it looks at. One read at a time: a reason that comes while one
+    /// runs reads once more after it. The age it shows is kept up to date too.
     pub(in crate::client) fn tick_changes(&mut self, now: Instant, outcome: &mut ClientShellInput) {
         if !self.changes_live() {
             return;
         }
         let refresh = self.config.changes_refresh;
-        let age = self.changes.read_at.and_then(|read| {
-            let age = now.saturating_duration_since(read);
-            (age >= changes_stale_after(refresh)).then(|| age_words(age))
-        });
-        if age != self.changes.age {
+        let stale_after = changes_stale_after(refresh);
+        let old = |read: Instant| now.saturating_duration_since(read) >= stale_after;
+        // The age of the oldest read shown: a set git could not read since keeps its own.
+        let oldest = self
+            .changes
+            .read_at
+            .into_iter()
+            .chain(self.changes.stale_read.values().copied())
+            .min();
+        let age = oldest
+            .filter(|&read| old(read))
+            .map(|read| age_words(now.saturating_duration_since(read)));
+        let list_old = self.changes.read_at.is_some_and(old);
+        if age != self.changes.age || list_old != self.changes.old {
             self.changes.age = age;
+            self.changes.old = list_old;
             outcome.repaint = true;
         }
         let running = self.changes.loading || self.changes.auto.is_some();
@@ -539,8 +607,16 @@ impl ClientShellState {
                     .last_try
                     .is_none_or(|at| now.saturating_duration_since(at) >= every)
             });
-            if timer || crate::client::changes::watch_changed(&self.changes.watch) {
+            if timer {
                 self.changes.rerun = true;
+            } else if !self.changes.looking && !self.changes.watch.is_empty() {
+                // The git files are looked at off the UI thread: a stat can hang on a mount
+                // that does not answer.
+                self.changes.looking = true;
+                outcome.actions.push(ClientShellAction::ChangesLook {
+                    id: self.changes.watch_id,
+                    watch: self.changes.watch.clone(),
+                });
             }
         }
         if self.changes.rerun && !running {
@@ -565,6 +641,19 @@ impl ClientShellState {
         let auto = changes.auto.is_some_and(|(auto, _)| auto == generation);
         if auto || (changes.loading && changes.generation == generation) {
             changes.watch = watch;
+            changes.watch_id += 1;
+        }
+    }
+
+    /// A look at the git files of `watch_id` is in: another may start. When one changed, the
+    /// panel reads again at its next tick, unless a read runs (it stamped them afresh) or the
+    /// files looked at are no longer the ones it holds.
+    pub(in crate::client) fn receive_changes_look(&mut self, watch_id: u64, changed: bool) {
+        let changes = &mut self.changes;
+        changes.looking = false;
+        let running = changes.loading || changes.auto.is_some();
+        if changed && watch_id == changes.watch_id && !running && self.changes_live() {
+            self.changes.rerun = true;
         }
     }
 
@@ -662,11 +751,14 @@ impl ClientShellState {
     ) -> (bool, Option<ChangesDiffRequest>) {
         let changes = &mut self.changes;
         let auto = changes.auto.filter(|(auto, _)| *auto == generation);
-        if let Some((_, started)) = auto {
+        let started = match auto {
+            Some((_, started)) => Some(started),
+            None if changes.generation == generation => changes.scan_started,
+            None => return (false, None),
+        };
+        let sets = changes.take_read(sets, started);
+        if auto.is_some() {
             changes.auto = None;
-            changes.error = None;
-            changes.read_at = Some(started);
-            changes.age = None;
             if sets == changes.sets {
                 return (changes.visible, None);
             }
@@ -674,17 +766,16 @@ impl ClientShellState {
             // is of no more use.
             changes.generation = generation;
             changes.search.stop_index();
-        } else if changes.generation != generation {
-            return (false, None);
-        } else {
-            changes.error = None;
-            changes.read_at = changes.scan_started;
-            changes.age = None;
         }
-        // The sets read as before, by the panel's own read: their diffs and lines stay.
+        // The sets read as before, by the panel's own read, and those kept from before since
+        // git could not read them: their diffs and lines stay.
         let unchanged: HashSet<String> = if auto.is_some() {
             sets.iter()
-                .filter(|set| changes.sets.iter().any(|before| before == *set))
+                .filter(|set| {
+                    changes.sets.iter().any(|before| {
+                        before == *set || (set.failed.is_some() && before.same_read(set))
+                    })
+                })
                 .map(|set| set.key.clone())
                 .collect()
         } else {

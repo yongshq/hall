@@ -764,6 +764,12 @@ async fn run_client_loop(
                     }
                 }
             }
+            ClientLoopEvent::ChangesLooked(id, changed) => {
+                // The read it may start comes at the next tick.
+                if let Some(shell) = state.shell.as_mut() {
+                    shell.receive_changes_look(id, changed);
+                }
+            }
             ClientLoopEvent::ChangesScanned(generation, sets, watch) => {
                 if let Some(shell) = state.shell.as_mut() {
                     shell.receive_changes_watch(generation, watch);

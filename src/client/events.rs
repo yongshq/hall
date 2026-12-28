@@ -30,6 +30,9 @@ pub(super) enum ClientLoopEvent {
     ChangesScanned(u64, Vec<changes::ChangeSet>, changes::GitWatch),
     /// hall: the Changes view's scan of that generation failed off the UI thread, and why.
     ChangesScanFailed(u64, String),
+    /// hall: the Changes panel's look at the git files of its watch of that id, off the UI
+    /// thread: whether one changed since it was stamped.
+    ChangesLooked(u64, bool),
     /// hall: one file's diff for the Changes view, read off the UI thread.
     ChangesDiff {
         generation: u64,
