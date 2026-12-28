@@ -119,6 +119,8 @@ pub(crate) struct ClientShellConfig {
     /// hall: how often the Changes panel reads git again on its own while it shows, none for
     /// never (`[changes] refresh_interval_ms`).
     pub(super) changes_refresh: Option<std::time::Duration>,
+    /// hall: which sets the Changes panel lists until `a` switches it (`[changes] scope`).
+    pub(super) changes_scope: super::changes::ChangesScope,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

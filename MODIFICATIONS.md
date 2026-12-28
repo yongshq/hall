@@ -466,3 +466,17 @@ In navigate mode (`prefix+w`), `j` and `k` walk the reeve tree beside `↓` and 
 | `src/input/keybind_help.rs` | The navigation rows join one action's keys with commas (`up, k / down, j`); pane focus is two rows, `h / l / left / right` and `ctrl+j / ctrl+k`, to fit the key column. |
 | `docs/next/website/src/data/config-reference.json` | The four navigate defaults. |
 | `docs/next/website/src/content/docs/keyboard.mdx` | The navigate mode keys, after the workspaces table. |
+
+## Changes panel scope (2026-12-28)
+
+The Changes panel lists, by default, only the sets of what the focused pane works on (its errand, its reeve's errands, or its folder's repositories), live as the focus moves; `a` switches to every set and back.
+
+| File | Change |
+|---|---|
+| `src/config/model.rs` | `[changes] scope` (`ChangesScopeConfig`): `follow` or `all`, default `follow`. |
+| `src/config.rs` | Exports `ChangesScopeConfig`. |
+| `src/client/shell/state.rs` | `changes_scope`, from `[changes] scope`. |
+| `src/client/shell/config.rs` | Reads `[changes] scope` at start and on every reload. |
+| `src/client/shell/composition.rs` | Resolves the panel's view from the pane focused before it draws. |
+| `docs/next/website/src/data/config-reference.json` | `changes.scope`. |
+| `docs/next/website/src/content/docs/keyboard.mdx` | The list follows the pane focused, says what it shows, and `a` shows every set until `a` again. |

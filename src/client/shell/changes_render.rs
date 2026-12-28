@@ -5,7 +5,7 @@ use super::*;
 use crate::client::changes::{
     short_reason, ChangedFile, ChangesHit, DiffLine, DiffLineKind, FileDiff, Needle,
 };
-use crate::client::shell::changes::{diff_key, ChangesFocus, ClientChangesPanel};
+use crate::client::shell::changes::{diff_key, ChangesFocus, ChangesView, ClientChangesPanel};
 
 /// A file row drawn, with its set and its place in that set.
 pub(crate) type FileRowHit = (Rect, (usize, usize));
@@ -63,43 +63,50 @@ pub(crate) fn render_changes_panel(
     render.cursor = render_panel_header(b, inner, o, base, p);
     render_panel_title(b, inner, o, base, p);
     let footer_y = inner.bottom() - 1;
-    let footers: &[&str] = match o.focus {
-        _ if o.search.editing && o.focused() => &[
-            " type to search · enter keep · esc clear",
-            " enter keep · esc clear",
-            " esc clear",
+    // `a` names the scope it switches to.
+    let scope = scope_key_word(o);
+    let footers: Vec<String> = match o.focus {
+        _ if o.search.editing && o.focused() => vec![
+            " type to search · enter keep · esc clear".into(),
+            " enter keep · esc clear".into(),
+            " esc clear".into(),
         ],
-        ChangesFocus::List if o.filtering() => &[
-            " j/k match · enter diff · / edit · r refresh · esc back",
-            " j/k match · enter diff · / edit · esc back",
-            " j/k match · / edit · esc back",
-            " esc back",
+        ChangesFocus::List if o.filtering() => vec![
+            format!(" j/k match · enter diff · / edit · {scope} · r refresh · esc back"),
+            " j/k match · enter diff · / edit · r refresh · esc back".into(),
+            " j/k match · enter diff · / edit · esc back".into(),
+            " j/k match · / edit · esc back".into(),
+            " esc back".into(),
         ],
-        ChangesFocus::List => &[
-            " j/k file · enter diff · / search · d/u scroll · r refresh · esc back",
-            " j/k file · enter diff · / search · r · esc back",
-            " j/k · enter diff · / search · esc back",
-            " j/k · enter diff · esc back",
-            " esc back",
+        ChangesFocus::List => vec![
+            format!(
+                " j/k file · enter diff · / search · {scope} · d/u scroll · r refresh · esc back"
+            ),
+            " j/k file · enter diff · / search · d/u scroll · r refresh · esc back".into(),
+            format!(" j/k file · enter diff · / search · {scope} · r · esc back"),
+            " j/k file · enter diff · / search · r · esc back".into(),
+            " j/k · enter diff · / search · esc back".into(),
+            " j/k · enter diff · esc back".into(),
+            " esc back".into(),
         ],
-        ChangesFocus::Preview if o.filtering() => &[
-            " j/k scroll · n/N match · g/G ends · / edit · esc list",
-            " j/k scroll · n/N match · esc list",
-            " n/N match · esc list",
-            " esc list",
+        ChangesFocus::Preview if o.filtering() => vec![
+            " j/k scroll · n/N match · g/G ends · / edit · esc list".into(),
+            " j/k scroll · n/N match · esc list".into(),
+            " n/N match · esc list".into(),
+            " esc list".into(),
         ],
-        ChangesFocus::Preview => &[
-            " j/k scroll · n/p file · g/G ends · / search · esc list",
-            " j/k scroll · n/p file · g/G ends · esc list",
-            " j/k scroll · n/p file · esc list",
-            " esc list",
+        ChangesFocus::Preview => vec![
+            " j/k scroll · n/p file · g/G ends · / search · esc list".into(),
+            " j/k scroll · n/p file · g/G ends · esc list".into(),
+            " j/k scroll · n/p file · esc list".into(),
+            " esc list".into(),
         ],
-        ChangesFocus::Off => &[],
+        ChangesFocus::Off => Vec::new(),
     };
     let unfocused = focus_key.map(|key| format!(" {key} to look"));
     let footer = footers
         .iter()
-        .copied()
+        .map(String::as_str)
         .chain(unfocused.as_deref())
         .find(|line| display_width(line) <= inner.width)
         .unwrap_or("");
@@ -211,6 +218,13 @@ pub(crate) fn render_changes_panel(
         body.y += 1;
         body.height -= 1;
     }
+    // What the list shows, right over it, under the words on the read and the search: `All`,
+    // or what the pane followed works on.
+    if body.height > 1 {
+        render_scope_row(b, Rect::new(body.x, body.y, body.width, 1), o, base, p);
+        body.y += 1;
+        body.height -= 1;
+    }
     let (scroll, rows) = render_panel_list(b, body, o, base, p);
     if o.old {
         b.set_style(body, Style::default().add_modifier(Modifier::DIM));
@@ -231,6 +245,49 @@ pub(crate) fn render_changes_panel(
         render.diff_target_used = target_used;
     }
     render
+}
+
+/// `a` and the scope it switches to: `a all` under follow, `a follow` under all.
+fn scope_key_word(o: &ClientChangesPanel) -> &'static str {
+    match o.view {
+        ChangesView::All => "a follow",
+        _ => "a all",
+    }
+}
+
+/// The scope row: ` All`, or ` This reeve: ansel`, a folder's path cut at its start, so its
+/// end, the repository's name, shows. While the panel has the keys, `a` and the scope it
+/// switches to stand at its right end, where they fit beside the words.
+fn render_scope_row(b: &mut Buffer, rect: Rect, o: &ClientChangesPanel, base: Style, p: &Palette) {
+    let (words, name) = o.view_words();
+    let mut right = rect.right();
+    if o.focused() {
+        let key = format!(" {} ", scope_key_word(o));
+        let key_width = display_width(&key);
+        let needed = 1 + display_width(words) + 4 + key_width;
+        if rect.width >= needed {
+            right -= key_width;
+            put_segment(b, right, rect.y, rect.right(), &key, base.fg(p.overlay0));
+        }
+    }
+    let x = put_segment(b, rect.x, rect.y, right, " ", base);
+    let x = put_segment(
+        b,
+        x,
+        rect.y,
+        right,
+        words,
+        base.fg(p.overlay1).add_modifier(Modifier::BOLD),
+    );
+    if let Some(name) = name {
+        let room = right.saturating_sub(x) as usize;
+        let name = if matches!(o.view, ChangesView::Folder { .. }) {
+            fit_start(&name, room)
+        } else {
+            fit_end(&name, room)
+        };
+        put_segment(b, x, rect.y, right, &name, base.fg(p.text));
+    }
 }
 
 /// Resets every cell of `area` to a blank in `style`: what the panes drew there goes, its
@@ -295,7 +352,7 @@ fn render_panel_header(
         .min(right);
     if o.search.active() {
         if o.filtering() {
-            let matched = o.search.matched;
+            let matched = o.matched_in_view();
             let style = base.fg(p.accent);
             let full = format!(
                 "  {matched} file{} match{}",
@@ -313,21 +370,19 @@ fn render_panel_header(
         }
         return render_query_line(b, inner, o, base, p);
     }
+    // The counts are of the sets the view shows.
     let files: usize = o
-        .sets
-        .iter()
-        .map(|set| set.files.len() + set.more_files)
+        .sets_in_view()
+        .map(|(_, set)| set.files.len() + set.more_files)
         .sum();
     let added: usize = o
-        .sets
-        .iter()
-        .flat_map(|set| &set.files)
+        .sets_in_view()
+        .flat_map(|(_, set)| &set.files)
         .filter_map(|f| f.added)
         .sum();
     let removed: usize = o
-        .sets
-        .iter()
-        .flat_map(|set| &set.files)
+        .sets_in_view()
+        .flat_map(|(_, set)| &set.files)
         .filter_map(|f| f.removed)
         .sum();
     put_whole(
@@ -420,7 +475,7 @@ fn panel_rows(o: &ClientChangesPanel) -> Vec<PanelRow> {
     let mut rows = Vec::new();
     let mut group: Option<Option<&str>> = None;
     let filtering = o.filtering();
-    for (index, set) in o.sets.iter().enumerate() {
+    for (index, set) in o.sets_in_view() {
         let shown: Vec<usize> = (0..set.files.len())
             .filter(|&file| o.shown(index, file))
             .collect();
@@ -471,6 +526,23 @@ fn render_panel_list(
         return (0, hits);
     }
     let rows = panel_rows(o);
+    // The pane followed works on nothing read: one line says so, and how to see every set.
+    if o.sets_in_view().next().is_none() {
+        let text = if o.loading {
+            " reading git…".to_owned()
+        } else {
+            format!(" nothing here · {}", scope_key_word(o))
+        };
+        put_text(
+            b,
+            body.x,
+            body.y,
+            body.width,
+            &fit_end(&text, body.width as usize),
+            base.fg(p.overlay0),
+        );
+        return (0, hits);
+    }
     if rows.is_empty() {
         let text = if o.search.indexing() || o.loading {
             " no file matches yet: indexing…"

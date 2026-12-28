@@ -1508,6 +1508,12 @@
           "type": "integer",
           "default": "10000",
           "description": "hall: while the Changes panel shows, how often it reads git again on its own, in milliseconds, for edits that change no git file; a commit, a `git add` or a checkout reads again within a second. 0 turns the timer off."
+        },
+        {
+          "key": "changes.scope",
+          "type": "string",
+          "default": "\"follow\"",
+          "description": "hall: which sets the Changes panel lists. `follow`: those of what the focused pane works on, live as the focus moves (a hand's pane its errand's set, a reeve's pane its errands' sets, any other pane the repositories its folder is in). `all`: every set. `a` in the panel switches between them, and the switch stays until `a` again."
         }
       ]
     },

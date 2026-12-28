@@ -174,16 +174,21 @@ impl ClientShellConfig {
             reeve_listing: None,
             reeve_alert_focused_reply: true,
             changes_refresh: None,
+            changes_scope: Default::default(),
         };
         shell_config.apply_reeve_config(&config.reeve);
         shell_config.apply_changes_config(&config.changes);
         shell_config
     }
 
-    /// hall: the Changes panel's timer, at startup and on every reload.
+    /// hall: the Changes panel's timer and scope, at startup and on every reload.
     fn apply_changes_config(&mut self, changes: &crate::config::ChangesConfig) {
         self.changes_refresh = (changes.refresh_interval_ms > 0)
             .then(|| std::time::Duration::from_millis(changes.refresh_interval_ms));
+        self.changes_scope = match changes.scope {
+            crate::config::ChangesScopeConfig::Follow => super::changes::ChangesScope::Follow,
+            crate::config::ChangesScopeConfig::All => super::changes::ChangesScope::All,
+        };
     }
 
     /// hall: turns the reeve tree on for the client's session when a listing command is

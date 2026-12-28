@@ -1109,14 +1109,30 @@ pub struct ChangesConfig {
     /// for edits that change no git file (a commit, a `git add` or a checkout reads again within
     /// a second). 0 turns the timer off. Default: 10000.
     pub refresh_interval_ms: u64,
+    /// Which sets the Changes panel lists at start: `follow`, those of what the focused pane
+    /// works on (its errand, its reeve's errands, or its folder's repository), or `all`. `a`
+    /// in the panel switches between them. Default: follow.
+    pub scope: ChangesScopeConfig,
 }
 
 impl Default for ChangesConfig {
     fn default() -> Self {
         Self {
             refresh_interval_ms: 10_000,
+            scope: ChangesScopeConfig::Follow,
         }
     }
+}
+
+/// hall: `[changes] scope`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChangesScopeConfig {
+    /// The sets of what the focused pane works on.
+    #[default]
+    Follow,
+    /// Every set.
+    All,
 }
 
 #[derive(Debug, Default, Deserialize)]

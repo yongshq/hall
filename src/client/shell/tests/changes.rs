@@ -7,7 +7,9 @@ use crate::client::changes::{
     ChangeSet, ChangeSource, ChangedFile, ChangesScanRequest, DiffLine, DiffLineKind, FileDiff,
 };
 use crate::client::reeve_listing::ReeveListing;
-use crate::client::shell::changes::{changes_scan_request, ChangesFocus, ClientChangesPanel};
+use crate::client::shell::changes::{
+    changes_scan_request, ChangesFocus, ChangesScope, ChangesView, ClientChangesPanel,
+};
 use crossterm::event::{KeyModifiers, MouseButton, MouseEventKind};
 use std::path::PathBuf;
 
@@ -372,9 +374,17 @@ fn answer_pane_list(
     scan[0].clone()
 }
 
+/// The hall the panel tests draw, listing every set (`a`'s all), so what they look at is the
+/// panel's own, whichever pane is focused; the scope's own tests start from `reeve_state`.
+fn all_state() -> ClientShellState {
+    let mut state = super::reeve_tree::reeve_state(super::reeve_tree::listing());
+    state.changes.scope = Some(ChangesScope::All);
+    state
+}
+
 /// A hall drawn wide, with the Changes panel opened on ctrl+shift+g and its first scan in.
 fn opened() -> ClientShellState {
-    let mut state = super::reeve_tree::reeve_state(super::reeve_tree::listing());
+    let mut state = all_state();
     frame_at(&mut state, WIDE);
     let open = press(&mut state, CTRL_SHIFT_G);
     assert!(open.repaint && open.resize);
@@ -416,7 +426,7 @@ fn opened() -> ClientShellState {
 /// The panel opened on `sets`, its first file's diff not read yet; returns it with its scan's
 /// generation.
 fn opened_with(sets: Vec<ChangeSet>) -> (ClientShellState, u64) {
-    let mut state = super::reeve_tree::reeve_state(super::reeve_tree::listing());
+    let mut state = all_state();
     frame_at(&mut state, WIDE);
     let open = press(&mut state, CTRL_SHIFT_G);
     let generation = answer_pane_list(&mut state, &open, &[]).generation;
@@ -2762,6 +2772,7 @@ fn run_scan(state: &mut ClientShellState, request: &ChangesScanRequest) -> bool 
 /// in `folders`.
 fn opened_on(folders: &[&str]) -> ClientShellState {
     let mut state = super::reeve_tree::reeve_state(listing());
+    state.changes.scope = Some(ChangesScope::All);
     frame_at(&mut state, WIDE);
     let open = press(&mut state, CTRL_SHIFT_G);
     let scan = answer_pane_list(&mut state, &open, folders);
@@ -3495,4 +3506,300 @@ fn the_git_files_are_looked_at_off_the_ui_thread_one_look_at_a_time() {
     assert!(changes_of(&state).looking);
     state.receive_changes_look(id, false);
     assert!(!changes_of(&state).looking);
+}
+
+/// The panel shown on `sets`, its keys given back to the panes, so the list follows the pane
+/// focused; its scope is `[changes] scope`'s, follow by default.
+fn following(sets: Vec<ChangeSet>) -> ClientShellState {
+    let mut state = super::reeve_tree::reeve_state(super::reeve_tree::listing());
+    frame_at(&mut state, WIDE);
+    let open = press(&mut state, CTRL_SHIFT_G);
+    let generation = answer_pane_list(&mut state, &open, &[]).generation;
+    state.receive_changes_scan(generation, sets);
+    press(&mut state, b"\x1b");
+    assert_eq!(changes_of(&state).focus, ChangesFocus::Off);
+    state
+}
+
+/// Every set of the scope tests: ansel's errand, bertil's, and a repository's edits.
+fn scope_sets() -> Vec<ChangeSet> {
+    let mut site = set("folder:/r/site", None, "site: uncommitted", None);
+    site.source = ChangeSource::Worktree {
+        root: PathBuf::from("/r/site"),
+        head: "HEAD".into(),
+    };
+    vec![
+        set(
+            "errand:ansel-fix",
+            Some("ansel"),
+            "hall: ansel-fix, 2 commits",
+            Some("working"),
+        ),
+        set(
+            "errand:ansel-review",
+            Some("ansel"),
+            "hall: ansel-review, 1 commit",
+            Some("working"),
+        ),
+        set(
+            "errand:bertil-probe",
+            Some("bertil"),
+            "reeve: bertil-probe, 1 commit",
+            Some("working"),
+        ),
+        site,
+    ]
+}
+
+/// The server moves the focus to `pane`, as its next snapshot says.
+fn focus_pane(state: &mut ClientShellState, pane: &str) {
+    let mut snapshot = state.snapshot.as_deref().cloned().expect("a snapshot");
+    snapshot.focused_pane_id = Some(pane.into());
+    for each in &mut snapshot.panes {
+        each.focused = each.pane_id == pane;
+    }
+    state.set_snapshot(Box::new(snapshot));
+}
+
+/// Whether the panel's row with `words` ends with `key`.
+fn scope_row_ends(screen: &str, words: &str, key: &str) -> bool {
+    screen.lines().any(|line| {
+        let panel = line.rsplit('│').next().unwrap_or_default();
+        panel.contains(words) && panel.trim_end().ends_with(key)
+    })
+}
+
+/// The set labels the panel draws, in order.
+fn listed_sets(screen: &str) -> Vec<&'static str> {
+    [
+        "ansel-fix, 2 commits",
+        "ansel-review, 1 commit",
+        "bertil-probe, 1 commit",
+        "site: uncommitted",
+    ]
+    .into_iter()
+    .filter(|label| screen.contains(label))
+    .collect()
+}
+
+#[test]
+fn a_reeve_s_pane_shows_only_its_errands_sets_and_says_so() {
+    let mut state = following(scope_sets());
+    // p_a0 is ansel's pane.
+    let screen = screen_at(&mut state, WIDE);
+    assert_eq!(changes_of(&state).view, ChangesView::Reeve("ansel".into()));
+    assert!(screen.contains(" This reeve: ansel"), "{screen}");
+    assert_eq!(
+        listed_sets(&screen),
+        vec!["ansel-fix, 2 commits", "ansel-review, 1 commit"]
+    );
+    // The header counts the sets shown: two files in each.
+    assert!(screen.contains("Changes  4 files"), "{screen}");
+}
+
+#[test]
+fn a_hand_s_pane_shows_only_its_errand_s_set() {
+    let mut state = following(scope_sets());
+    // p_a2 is ansel-review's hand.
+    focus_pane(&mut state, "p_a2");
+    let screen = screen_at(&mut state, WIDE);
+    assert_eq!(
+        changes_of(&state).view,
+        ChangesView::Errand("ansel-review".into())
+    );
+    assert!(screen.contains(" This session: ansel-review"), "{screen}");
+    assert_eq!(listed_sets(&screen), vec!["ansel-review, 1 commit"]);
+    assert!(screen.contains("Changes  2 files"), "{screen}");
+    // The selection was on a set the view leaves out: it moves to the first file shown.
+    let changes = changes_of(&state);
+    assert_eq!((changes.selected_set, changes.selected_file), (1, 0));
+}
+
+#[test]
+fn any_other_pane_shows_the_repositories_its_folder_is_in() {
+    let mut state = following(scope_sets());
+    // p_p0 is a pane no reeve or hand of this session has, standing inside /r/site.
+    let mut snapshot = state.snapshot.as_deref().cloned().expect("a snapshot");
+    for pane in &mut snapshot.panes {
+        if pane.pane_id == "p_p0" {
+            pane.cwd = Some("/r/launched".into());
+            pane.foreground_cwd = Some("/r/site/src".into());
+        }
+    }
+    state.set_snapshot(Box::new(snapshot));
+    focus_pane(&mut state, "p_p0");
+    let screen = screen_at(&mut state, WIDE);
+    assert!(matches!(
+        &changes_of(&state).view,
+        ChangesView::Folder { cwd, .. } if cwd.as_path() == std::path::Path::new("/r/site/src")
+    ));
+    assert!(screen.contains(" This folder: /r/site"), "{screen}");
+    assert_eq!(listed_sets(&screen), vec!["site: uncommitted"]);
+}
+
+#[test]
+fn a_pane_that_works_on_nothing_read_shows_an_empty_list_and_the_key_for_all() {
+    // bertil-probe's set is not among those read.
+    let sets: Vec<_> = scope_sets()
+        .into_iter()
+        .filter(|set| set.key != "errand:bertil-probe")
+        .collect();
+    let mut state = following(sets);
+    focus_pane(&mut state, "p_b1");
+    let screen = screen_at(&mut state, WIDE);
+    assert!(screen.contains(" This session: bertil-probe"), "{screen}");
+    assert!(listed_sets(&screen).is_empty(), "{screen}");
+    assert!(screen.contains(" nothing here · a all"), "{screen}");
+    assert!(changes_of(&state).selected().is_none());
+    // A pane with no working directory, in no listing, follows nothing either.
+    focus_pane(&mut state, "p_p0");
+    let screen = screen_at(&mut state, WIDE);
+    assert_eq!(changes_of(&state).view, ChangesView::Nothing);
+    assert!(screen.contains(" nothing here · a all"), "{screen}");
+}
+
+#[test]
+fn the_list_follows_the_focus_live_with_no_read_of_git() {
+    let mut state = following(scope_sets());
+    screen_at(&mut state, WIDE);
+    focus_pane(&mut state, "p_b0");
+    let screen = screen_at(&mut state, WIDE);
+    assert!(screen.contains(" This reeve: bertil"), "{screen}");
+    assert_eq!(listed_sets(&screen), vec!["bertil-probe, 1 commit"]);
+    focus_pane(&mut state, "p_a1");
+    let screen = screen_at(&mut state, WIDE);
+    assert!(screen.contains(" This session: ansel-fix"), "{screen}");
+    assert_eq!(listed_sets(&screen), vec!["ansel-fix, 2 commits"]);
+    // A tick before any frame follows too, with no scan.
+    focus_pane(&mut state, "p_b1");
+    let mut outcome = ClientShellInput::default();
+    state.tick_changes(std::time::Instant::now(), &mut outcome);
+    assert!(outcome.repaint);
+    assert_eq!(
+        changes_of(&state).view,
+        ChangesView::Errand("bertil-probe".into())
+    );
+    assert!(scans(&outcome.actions).is_empty(), "a view is no read");
+}
+
+#[test]
+fn while_the_panel_has_the_keys_it_follows_the_pane_it_gives_them_back_to() {
+    let mut state = following(scope_sets());
+    focus_pane(&mut state, "p_a1");
+    screen_at(&mut state, WIDE);
+    let open = press(&mut state, CTRL_SHIFT_G);
+    let generation = answer_pane_list(&mut state, &open, &[]).generation;
+    state.receive_changes_scan(generation, scope_sets());
+    assert_eq!(
+        changes_of(&state).return_pane.as_deref(),
+        Some("p_a1"),
+        "the panel keeps the pane it gives the keys back to"
+    );
+    let screen = screen_at(&mut state, WIDE);
+    assert!(screen.contains(" This session: ansel-fix"), "{screen}");
+    // j/k step through the files the view shows only.
+    let changes = changes_of(&state);
+    assert_eq!((changes.selected_set, changes.selected_file), (0, 0));
+    press(&mut state, b"j");
+    press(&mut state, b"j");
+    press(&mut state, b"j");
+    let changes = changes_of(&state);
+    assert_eq!((changes.selected_set, changes.selected_file), (0, 1));
+}
+
+#[test]
+fn a_switches_to_all_and_all_stays_across_focus_changes_until_a_again() {
+    let mut state = following(scope_sets());
+    screen_at(&mut state, WIDE);
+    let open = press(&mut state, CTRL_SHIFT_G);
+    let generation = answer_pane_list(&mut state, &open, &[]).generation;
+    state.receive_changes_scan(generation, scope_sets());
+    let screen = screen_at(&mut state, WIDE);
+    assert!(
+        scope_row_ends(&screen, " This reeve: ansel", "a all"),
+        "the scope row names the key:\n{screen}"
+    );
+
+    let all = press(&mut state, b"a");
+    assert!(all.repaint);
+    assert!(scans(&all.actions).is_empty(), "all is shown with no read");
+    let screen = screen_at(&mut state, WIDE);
+    assert_eq!(changes_of(&state).view, ChangesView::All);
+    assert!(screen.contains(" All"), "{screen}");
+    assert_eq!(listed_sets(&screen).len(), 4, "{screen}");
+    assert!(scope_row_ends(&screen, " All ", "a follow"), "{screen}");
+
+    // The keys back to the panes, the focus moved: still all.
+    press(&mut state, b"\x1b");
+    focus_pane(&mut state, "p_b1");
+    let screen = screen_at(&mut state, WIDE);
+    assert_eq!(changes_of(&state).view, ChangesView::All);
+    assert_eq!(listed_sets(&screen).len(), 4, "{screen}");
+
+    // `a` again follows the pane focused now.
+    press(&mut state, CTRL_SHIFT_G);
+    press(&mut state, b"a");
+    let screen = screen_at(&mut state, WIDE);
+    assert_eq!(
+        changes_of(&state).view,
+        ChangesView::Errand("bertil-probe".into())
+    );
+    assert_eq!(listed_sets(&screen), vec!["bertil-probe, 1 commit"]);
+}
+
+#[test]
+fn the_selected_file_stays_when_the_view_still_shows_it() {
+    let mut state = following(scope_sets());
+    let open = press(&mut state, CTRL_SHIFT_G);
+    let generation = answer_pane_list(&mut state, &open, &[]).generation;
+    state.receive_changes_scan(generation, scope_sets());
+    press(&mut state, b"a");
+    // Under all, select ansel-review's second file.
+    for _ in 0..3 {
+        press(&mut state, b"j");
+    }
+    let changes = changes_of(&state);
+    assert_eq!((changes.selected_set, changes.selected_file), (1, 1));
+    // Back to follow (ansel's pane): ansel-review is still shown, so it stays selected.
+    press(&mut state, b"a");
+    let changes = changes_of(&state);
+    assert_eq!(changes.view, ChangesView::Reeve("ansel".into()));
+    assert_eq!((changes.selected_set, changes.selected_file), (1, 1));
+}
+
+#[test]
+fn search_and_its_count_look_only_in_the_sets_the_view_shows() {
+    let mut state = following(scope_sets());
+    focus_pane(&mut state, "p_a1");
+    let open = press(&mut state, CTRL_SHIFT_G);
+    let generation = answer_pane_list(&mut state, &open, &[]).generation;
+    state.receive_changes_scan(generation, scope_sets());
+    // Every set lists src/lib.rs: only ansel-fix's shows and counts.
+    press(&mut state, b"/");
+    press(&mut state, b"lib");
+    press(&mut state, b"\r");
+    let screen = screen_at(&mut state, WIDE);
+    assert!(screen.contains("1 file matches"), "{screen}");
+    assert_eq!(listed_sets(&screen), vec!["ansel-fix, 2 commits"]);
+    assert_eq!(changes_of(&state).matched_in_view(), 1);
+    // Under all, every set's.
+    press(&mut state, b"a");
+    let screen = screen_at(&mut state, WIDE);
+    assert!(screen.contains("4 files match"), "{screen}");
+}
+
+#[test]
+fn changes_scope_is_follow_by_default_and_all_by_config() {
+    let state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    assert_eq!(state.changes_scope(), ChangesScope::Follow);
+
+    let loaded: Config = toml::from_str("[changes]\nscope = \"all\"\n").expect("config");
+    let config = ClientShellConfig::from_config(&loaded);
+    assert_eq!(config.changes_scope, ChangesScope::All);
+    let mut state = ClientShellState::new(config);
+    state.set_snapshot(Box::new(super::reeve_tree::hall_dev_snapshot()));
+    assert_eq!(state.changes_view(), ChangesView::All);
+    // `a` follows from all too.
+    state.changes.scope = Some(ChangesScope::Follow);
+    assert_eq!(state.changes_view(), ChangesView::Nothing, "no listing yet");
 }

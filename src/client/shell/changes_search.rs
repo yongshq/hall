@@ -19,7 +19,7 @@ use crate::client::changes::{
     self, ChangeSet, ChangesHit, ChangesIndexRequest, ChangesSearchRequest, FileIndex,
     IndexSetRequest, IndexedFile, Needle, SearchCorpus, SearchHits,
 };
-use crate::client::shell::changes::{diff_key, ClientChangesPanel};
+use crate::client::shell::changes::{diff_key, ChangesView, ClientChangesPanel};
 
 /// The most bytes of changed lines a key searches through itself; more is searched on the one
 /// search thread. A full search runs at about 2 to 4 GB/s here, a query with a hit on
@@ -135,9 +135,24 @@ impl ClientChangesPanel {
         self.search.filtering()
     }
 
-    /// Whether the list shows a file.
+    /// Whether the list shows a file: its set is in the view, and the filter, if one is on,
+    /// keeps it.
     pub(crate) fn shown(&self, set: usize, file: usize) -> bool {
-        !self.filtering() || self.search.hit(set, file).is_some()
+        self.in_view(set) && (!self.filtering() || self.search.hit(set, file).is_some())
+    }
+
+    /// How many files the filter keeps in the sets the view shows.
+    pub(crate) fn matched_in_view(&self) -> usize {
+        if self.view == ChangesView::All {
+            return self.search.matched;
+        }
+        self.sets_in_view()
+            .map(|(set, s)| {
+                (0..s.files.len())
+                    .filter(|&file| self.search.hit(set, file).is_some())
+                    .count()
+            })
+            .sum()
     }
 
     /// The corpus's paths, from the sets, its lines all unread; built again when the sets
@@ -368,14 +383,19 @@ impl ClientChangesPanel {
     /// what a part or the whole search keeps, or a failed read) and those past a set's cap, not
     /// listed.
     pub(crate) fn unsearched(&self) -> usize {
-        self.search.unsearched.values().sum::<usize>()
-            + self.sets.iter().map(|set| set.more_files).sum::<usize>()
+        self.sets_in_view()
+            .map(|(_, set)| {
+                self.search.unsearched.get(&set.key).copied().unwrap_or(0) + set.more_files
+            })
+            .sum()
     }
 
     /// How many files' lines the search looks through only in part: their diff was cut, and
     /// the lines past the cut are not searched.
     pub(crate) fn searched_in_part(&self) -> usize {
-        self.search.partial.values().sum()
+        self.sets_in_view()
+            .filter_map(|(_, set)| self.search.partial.get(&set.key))
+            .sum()
     }
 
     /// Counts a set's files whose lines could not be read (no diff read, or one that failed)
@@ -568,8 +588,8 @@ impl ClientChangesPanel {
         }
     }
 
-    /// The match after (or before) the one last gone to, through the kept files in the panel's
-    /// order, round from the end to the start.
+    /// The match after (or before) the one last gone to, through the kept files of the sets the
+    /// view shows in the panel's order, round from the end to the start.
     pub(crate) fn next_match(&self, forward: bool) -> Option<(usize, usize, usize)> {
         let at = (self.selected_set, self.selected_file);
         let pick = |lines: &[usize]| {
@@ -596,7 +616,10 @@ impl ClientChangesPanel {
             .iter()
             .enumerate()
             .flat_map(|(set, s)| (0..s.files.len()).map(move |file| (set, file)))
-            .filter(|&(set, file)| matches!(self.search.hit(set, file), Some(ChangesHit::Lines(_))))
+            .filter(|&(set, file)| {
+                self.in_view(set)
+                    && matches!(self.search.hit(set, file), Some(ChangesHit::Lines(_)))
+            })
             .collect();
         let count = order.len();
         if count == 0 {

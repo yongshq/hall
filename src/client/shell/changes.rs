@@ -8,7 +8,7 @@
 //! (`crate::client::changes`); the panel shows what it has and asks for the rest.
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -32,6 +32,63 @@ pub(crate) enum ChangesFocus {
     List,
     /// The preview: j and k scroll the diff.
     Preview,
+}
+
+/// Which sets the list shows (`[changes] scope`, `a`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum ChangesScope {
+    /// Those of what the pane followed works on: the main pane focused last, the one the
+    /// focus goes back to when the panel gives the keys back.
+    #[default]
+    Follow,
+    /// Every set read.
+    All,
+}
+
+impl ChangesScope {
+    fn other(self) -> Self {
+        match self {
+            Self::Follow => Self::All,
+            Self::All => Self::Follow,
+        }
+    }
+}
+
+/// The sets the list shows, as the scope and the pane followed resolve: a filter over the sets
+/// read, which are always every set, so a switch shows at once with no read of git.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) enum ChangesView {
+    #[default]
+    All,
+    /// A hand's pane: its errand's set, its branch and its copy's uncommitted edits.
+    Errand(String),
+    /// A reeve's pane: the sets of the errands it owns.
+    Reeve(String),
+    /// Any other pane: the sets of the repositories its working directory is in, by that
+    /// directory as the pane gives it and as the scan names repositories (its real path).
+    Folder { cwd: PathBuf, real: PathBuf },
+    /// No pane to follow, or one with no working directory: no set.
+    Nothing,
+}
+
+impl ChangesView {
+    /// Whether the list shows `set`.
+    pub(crate) fn shows(&self, set: &ChangeSet) -> bool {
+        match self {
+            Self::All => true,
+            Self::Errand(id) => set.key.strip_prefix("errand:") == Some(id.as_str()),
+            Self::Reeve(name) => set.group.as_deref() == Some(name.as_str()),
+            Self::Folder { cwd, real } => {
+                folder_root(set).is_some_and(|root| cwd.starts_with(root) || real.starts_with(root))
+            }
+            Self::Nothing => false,
+        }
+    }
+}
+
+/// A folder's set's repository, from its key; none for an errand's set.
+fn folder_root(set: &ChangeSet) -> Option<&Path> {
+    set.key.strip_prefix("folder:").map(Path::new)
 }
 
 #[derive(Debug, Default)]
@@ -109,6 +166,15 @@ pub(crate) struct ClientChangesPanel {
     /// A diff line the preview scrolls to once the selected file's diff is laid out: the first
     /// match of a file selected under a filter, or the match `n` and `N` went to.
     pub(crate) diff_target: Option<usize>,
+    /// The scope `a` switched to, kept across focus changes until switched back; none while
+    /// the list shows as `[changes] scope` says.
+    pub(crate) scope: Option<ChangesScope>,
+    /// The sets the list shows, resolved from the scope and the pane followed at each frame,
+    /// key and tick (`sync_changes_view`).
+    pub(crate) view: ChangesView,
+    /// A frame's new view moved the selection: the next tick asks for the diff of the file
+    /// now selected, while the preview shows.
+    pub(crate) view_moved: bool,
 }
 
 impl ClientChangesPanel {
@@ -127,9 +193,71 @@ impl ClientChangesPanel {
         self.focus != ChangesFocus::Off
     }
 
+    /// The selected set and file, while the view shows that set.
     pub(crate) fn selected(&self) -> Option<(&ChangeSet, Option<&ChangedFile>)> {
-        let set = self.sets.get(self.selected_set)?;
+        let set = self
+            .sets
+            .get(self.selected_set)
+            .filter(|set| self.view.shows(set))?;
         Some((set, set.files.get(self.selected_file)))
+    }
+
+    /// Whether the view shows the set at `set`.
+    pub(crate) fn in_view(&self, set: usize) -> bool {
+        self.sets.get(set).is_some_and(|set| self.view.shows(set))
+    }
+
+    /// The sets the view shows, with their places.
+    pub(crate) fn sets_in_view(&self) -> impl Iterator<Item = (usize, &ChangeSet)> {
+        self.sets
+            .iter()
+            .enumerate()
+            .filter(|(_, set)| self.view.shows(set))
+    }
+
+    /// The view changed, or the sets under it: a selected file it no longer shows gives way to
+    /// the first file it shows (under a filter, the first the filter keeps). True when the
+    /// selection moved.
+    pub(crate) fn settle_view(&mut self) -> bool {
+        if self.shown(self.selected_set, self.selected_file)
+            && self
+                .sets
+                .get(self.selected_set)
+                .is_some_and(|set| self.selected_file < set.files.len())
+        {
+            return false;
+        }
+        let Some((set, file)) = self.first_shown() else {
+            return false;
+        };
+        self.selected_set = set;
+        self.selected_file = file;
+        self.diff_scroll = 0;
+        self.diff_target = None;
+        if self.filtering() {
+            self.aim_at_first_match();
+        }
+        true
+    }
+
+    /// What the list shows, as its scope row words it: `All`, `This session: <errand>`,
+    /// `This reeve: <reeve>`, `This folder: <repository>` (the deepest the pane stands in, or
+    /// its folder when no set is of one), or `This pane` with no pane to follow.
+    pub(crate) fn view_words(&self) -> (&'static str, Option<String>) {
+        match &self.view {
+            ChangesView::All => ("All", None),
+            ChangesView::Errand(id) => ("This session: ", Some(id.clone())),
+            ChangesView::Reeve(name) => ("This reeve: ", Some(name.clone())),
+            ChangesView::Folder { cwd, .. } => {
+                let root = self
+                    .sets_in_view()
+                    .filter_map(|(_, set)| folder_root(set))
+                    .max_by_key(|root| root.components().count());
+                let root = root.unwrap_or(cwd);
+                ("This folder: ", Some(root.display().to_string()))
+            }
+            ChangesView::Nothing => ("This pane", None),
+        }
     }
 
     /// The selected file's diff, once read.
@@ -374,6 +502,84 @@ impl ClientShellState {
         self.changes.focused()
     }
 
+    /// The scope the list shows: the one `a` switched to, else `[changes] scope`'s.
+    pub(super) fn changes_scope(&self) -> ChangesScope {
+        self.changes.scope.unwrap_or(self.config.changes_scope)
+    }
+
+    /// The sets the list shows. Under follow, the main pane focused last decides (the one the
+    /// focus goes back to while the panel has the keys): a hand's pane shows its errand's set,
+    /// a reeve's the sets of its errands, as the listing names their panes in this session, as
+    /// the reeve tree does; any other its folder's repositories.
+    pub(super) fn changes_view(&self) -> ChangesView {
+        if self.changes_scope() == ChangesScope::All {
+            return ChangesView::All;
+        }
+        let Some(pane_id) = self
+            .changes
+            .return_pane
+            .clone()
+            .or_else(|| self.focused_pane_id())
+        else {
+            return ChangesView::Nothing;
+        };
+        let ours = |session: &crate::client::reeve_listing::ListedSession| {
+            self.config
+                .reeve_tree_session
+                .as_deref()
+                .is_some_and(|name| session.in_session(name))
+                && session.pane_id.as_deref() == Some(pane_id.as_str())
+        };
+        if let Some(listing) = self.reeve_listing.as_ref() {
+            if let Some(errand) = listing.errands.iter().find(|errand| ours(&errand.session)) {
+                return ChangesView::Errand(errand.id.clone());
+            }
+            if let Some(reeve) = listing.reeves.iter().find(|reeve| ours(&reeve.session)) {
+                return ChangesView::Reeve(reeve.name.clone());
+            }
+        }
+        let cwd = self
+            .snapshot
+            .as_deref()
+            .and_then(|snapshot| snapshot.panes.iter().find(|pane| pane.pane_id == pane_id))
+            .and_then(|pane| pane.foreground_cwd.as_ref().or(pane.cwd.as_ref()))
+            .map(PathBuf::from)
+            .filter(|cwd| cwd.is_absolute());
+        let Some(cwd) = cwd else {
+            return ChangesView::Nothing;
+        };
+        // The scan names a repository by its real path; the pane's may go through a link
+        // (`/tmp`). Read once for each folder followed, and only on this machine.
+        let real = match &self.changes.view {
+            ChangesView::Folder { cwd: before, real } if *before == cwd => real.clone(),
+            _ if self.active_endpoint_id == ClientEndpointId::Local => {
+                crate::worktree::canonical_or_original(&cwd)
+            }
+            _ => cwd.clone(),
+        };
+        ChangesView::Folder { cwd, real }
+    }
+
+    /// Resolves the view again; a new one keeps the selected file when it still shows, else
+    /// selects the first it shows. True when the selection moved.
+    pub(super) fn sync_changes_view(&mut self) -> bool {
+        let view = self.changes_view();
+        if view == self.changes.view {
+            return false;
+        }
+        self.changes.view = view;
+        self.changes.settle_view()
+    }
+
+    /// `a`: follow or all, the other one, kept until `a` again.
+    fn toggle_changes_scope(&mut self, outcome: &mut ClientShellInput) {
+        self.changes.scope = Some(self.changes_scope().other());
+        outcome.repaint = true;
+        if self.sync_changes_view() {
+            self.request_changes_diff(outcome);
+        }
+    }
+
     /// Whether the panel is drawn at the size last composed (any size before the first frame).
     fn changes_panel_fits(&self) -> bool {
         self.last_composed_size.is_none_or(|(cols, rows)| {
@@ -441,6 +647,7 @@ impl ClientShellState {
         }
         self.changes.focus = ChangesFocus::List;
         outcome.repaint = true;
+        self.sync_changes_view();
         self.request_changes_diff(outcome);
     }
 
@@ -585,6 +792,17 @@ impl ClientShellState {
     /// the listing changed what it looks at. One read at a time: a reason that comes while one
     /// runs reads once more after it. The age it shows is kept up to date too.
     pub(in crate::client) fn tick_changes(&mut self, now: Instant, outcome: &mut ClientShellInput) {
+        if !self.changes.visible {
+            return;
+        }
+        // The pane followed may have changed since the last frame, or the listing under it.
+        if self.sync_changes_view() {
+            outcome.repaint = true;
+            self.changes.view_moved = true;
+        }
+        if std::mem::take(&mut self.changes.view_moved) {
+            self.request_changes_diff(outcome);
+        }
         if !self.changes_live() {
             return;
         }
@@ -819,20 +1037,21 @@ impl ClientShellState {
         if !same {
             changes.diff_scroll = 0;
         }
-        // A set git could not read, never read before, has no file: the selection settles on
-        // the first file shown rather than on one that is not there.
-        let (set_index, file_index) = if changes
-            .sets
-            .get(set_index)
-            .is_some_and(|set| file_index < set.files.len())
+        // A set git could not read, never read before, has no file, and a set the view leaves
+        // out is not shown: the selection settles on the first file shown rather than on one
+        // that is not there.
+        let (set_index, file_index) = if changes.in_view(set_index)
+            && changes
+                .sets
+                .get(set_index)
+                .is_some_and(|set| file_index < set.files.len())
         {
             (set_index, file_index)
         } else {
             changes
-                .sets
-                .iter()
-                .position(|set| !set.files.is_empty())
-                .map_or((0, 0), |set| (set, 0))
+                .sets_in_view()
+                .find(|(_, set)| !set.files.is_empty())
+                .map_or((0, 0), |(set, _)| (set, 0))
         };
         changes.selected_set = set_index;
         changes.selected_file = file_index;
@@ -1124,6 +1343,10 @@ impl ClientShellState {
             self.hide_changes_panel(outcome);
             return;
         }
+        if self.sync_changes_view() {
+            outcome.repaint = true;
+            self.request_changes_diff(outcome);
+        }
         if self.changes.search.editing {
             self.route_changes_search_key(key, outcome);
             return;
@@ -1138,6 +1361,8 @@ impl ClientShellState {
             KeyCode::Esc if preview => self.set_changes_focus(ChangesFocus::List, outcome),
             KeyCode::Esc => self.unfocus_changes(true, outcome),
             KeyCode::Char('r') if !control => self.start_changes_scan(outcome),
+            // With no modifier: alt+a and ctrl+a stay a direct binding's.
+            KeyCode::Char('a') if modifiers.is_empty() => self.toggle_changes_scope(outcome),
             // `d` and `u`, with ctrl or without, as in vim: half a page, from the list or the
             // preview. With no other modifier: alt+d and alt+u stay a direct binding's.
             KeyCode::Char('d') if plain_or_ctrl => {
