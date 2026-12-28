@@ -430,7 +430,7 @@ Plain `d` and `u` in the Changes panel scroll the preview half a page down and u
 | File | Change |
 |---|---|
 | `src/config/model.rs` | `keys.next_tab_across_workspaces` (default `prefix+)`) and `keys.previous_tab_across_workspaces` (default `prefix+(`). |
-| `src/config/keybinds.rs` | The two bindings; the registry holds `prefix+(` and `prefix+shift+9` (and `prefix+)` and `prefix+shift+0`) as one key, so a user's indexed `prefix+shift+1..9` keeps its 9 over the default walk, with a diagnostic; tests of their defaults, that the default keymap has no clash, that `(` and `)` after the prefix, legacy and kitty, reach them and not switch tab, that they have no direct key, and of that clash both ways. |
+| `src/config/keybinds.rs` | The two bindings; the registry holds `prefix+(` and an indexed `prefix+shift+9` (not a plain binding there, which never receives `(`) as one key, so a user's indexed `prefix+shift+1..9` keeps its 9 over the default walk, with a diagnostic; tests of their defaults, that the default keymap has no clash, that `(` and `)` after the prefix, legacy and kitty, reach them and not switch tab, that they have no direct key, of that clash both ways, and that a plain `prefix+shift+9` or `prefix+shift+0` binding leaves the walk alone. |
 | `src/input/keybindings.rs` | `KeybindAction::NextTabAcrossWorkspaces` and `PreviousTabAcrossWorkspaces`. |
 | `src/input/keybind_help.rs` | Their rows in the keybind help. |
 | `src/client/shell/actions.rs` | The two actions focus the next or previous tab in the sidebar's order. |

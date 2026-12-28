@@ -397,6 +397,8 @@ enum BindingSource {
 struct RegisteredBinding {
     field: String,
     source: BindingSource,
+    /// hall: bound by an indexed action (`switch_workspace`, `switch_tab`, `focus_agent`).
+    indexed: bool,
 }
 
 struct BindingRegistry {
@@ -422,6 +424,7 @@ impl BindingRegistry {
             .or_insert_with(|| RegisteredBinding {
                 field: field.to_string(),
                 source,
+                indexed: false,
             });
     }
 
@@ -437,24 +440,43 @@ impl BindingRegistry {
     }
 
     /// hall: the binding already holding the other key of a `prefix+(` and `prefix+shift+9`
-    /// pair (or `prefix+)` and `prefix+shift+0`), with that key's label.
+    /// pair, with that key's label. The two are one key only for an indexed binding on
+    /// `prefix+shift+9`, the one binding the resolver matches against text `(`; a plain binding
+    /// there never receives `(`, so it does not clash with `prefix+(`. `indexed` says whether
+    /// `binding` is indexed.
     fn shifted_digit_conflict(
         &self,
         binding: &ResolvedBinding,
+        indexed: bool,
     ) -> Option<(&RegisteredBinding, String)> {
         let BindingTrigger::Prefix(combo) = binding.trigger else {
             return None;
         };
         let (other, label) = shifted_digit_pair(combo)?;
+        let other_is_the_digit = normalize_key_combo(other).1 == KeyModifiers::SHIFT;
         self.prefix
             .get(&normalize_key_combo(other))
+            .filter(|registered| {
+                if other_is_the_digit {
+                    registered.indexed
+                } else {
+                    indexed
+                }
+            })
             .map(|registered| (registered, label))
     }
 
-    fn register(&mut self, binding: &ResolvedBinding, field: &str, source: BindingSource) {
+    fn register(
+        &mut self,
+        binding: &ResolvedBinding,
+        field: &str,
+        source: BindingSource,
+        indexed: bool,
+    ) {
         let registered = || RegisteredBinding {
             field: field.to_string(),
             source,
+            indexed,
         };
         match binding.trigger {
             BindingTrigger::Direct(combo) => {
@@ -467,32 +489,30 @@ impl BindingRegistry {
     }
 }
 
-/// hall: after the prefix, a terminal sends shift+9 as `(` and shift+0 as `)` (the character,
-/// or the number key with shift and the shifted codepoint), so `prefix+(` and `prefix+shift+9`
-/// are one key, and so are `prefix+)` and `prefix+shift+0`. Given one of a pair, the other and
-/// its label.
+/// hall: after the prefix, a terminal sends shift+9 as `(` (the character, or the number key
+/// with shift and the shifted codepoint), so an indexed `prefix+shift+9` and `prefix+(` are one
+/// key. No indexed range reaches 0, so `prefix+)` has no pair. Given one of the pair, the other
+/// and its label.
 fn shifted_digit_pair(combo: KeyCombo) -> Option<(KeyCombo, String)> {
     let (code, modifiers) = normalize_key_combo(combo);
     let KeyCode::Char(character) = code else {
         return None;
     };
-    [('9', '('), ('0', ')')]
-        .into_iter()
-        .find_map(|(digit, symbol)| {
-            if character == symbol && modifiers.is_empty() {
-                Some((
-                    (KeyCode::Char(digit), KeyModifiers::SHIFT),
-                    format!("prefix+shift+{digit}"),
-                ))
-            } else if character == digit && modifiers == KeyModifiers::SHIFT {
-                Some((
-                    (KeyCode::Char(symbol), KeyModifiers::empty()),
-                    format!("prefix+{symbol}"),
-                ))
-            } else {
-                None
-            }
-        })
+    [('9', '(')].into_iter().find_map(|(digit, symbol)| {
+        if character == symbol && modifiers.is_empty() {
+            Some((
+                (KeyCode::Char(digit), KeyModifiers::SHIFT),
+                format!("prefix+shift+{digit}"),
+            ))
+        } else if character == digit && modifiers == KeyModifiers::SHIFT {
+            Some((
+                (KeyCode::Char(symbol), KeyModifiers::empty()),
+                format!("prefix+{symbol}"),
+            ))
+        } else {
+            None
+        }
+    })
 }
 
 impl Config {
@@ -885,10 +905,10 @@ fn parse_action_bindings(
         }
         match parse_binding_string(raw) {
             Some(ParsedBinding::Single(binding)) => {
-                if reject_binding(field, &binding, registry, diagnostics, source) {
+                if reject_binding(field, &binding, registry, diagnostics, source, false) {
                     continue;
                 }
-                registry.register(&binding, field, source);
+                registry.register(&binding, field, source, false);
                 bindings.push(binding);
             }
             Some(ParsedBinding::Range(_)) => {
@@ -924,7 +944,7 @@ fn parse_navigate_bindings(
                 if reject_navigate_binding(field, &binding, registry, diagnostics, source) {
                     continue;
                 }
-                registry.register(&binding, field, source);
+                registry.register(&binding, field, source, false);
                 bindings.push(binding);
             }
             Some(ParsedBinding::Range(_)) => {
@@ -998,10 +1018,10 @@ fn push_indexed_binding(
         diagnostics.push(diag);
         return;
     }
-    if reject_binding(field, &binding, registry, diagnostics, source) {
+    if reject_binding(field, &binding, registry, diagnostics, source, true) {
         return;
     }
-    registry.register(&binding, field, source);
+    registry.register(&binding, field, source, true);
     bindings.push(IndexedKeybind {
         trigger: binding.trigger,
         label: binding.label,
@@ -1037,10 +1057,10 @@ fn append_legacy_indexed_bindings(
             trigger: BindingTrigger::Direct(combo),
             label: format!("{}+{idx}", configured_label.trim()),
         };
-        if reject_binding(field, &binding, registry, diagnostics, source) {
+        if reject_binding(field, &binding, registry, diagnostics, source, true) {
             continue;
         }
-        registry.register(&binding, field, source);
+        registry.register(&binding, field, source, true);
         target.push(IndexedKeybind {
             trigger: binding.trigger,
             label: binding.label,
@@ -1095,6 +1115,7 @@ fn reject_binding(
     registry: &BindingRegistry,
     diagnostics: &mut Vec<String>,
     source: BindingSource,
+    indexed: bool,
 ) -> bool {
     if binding.trigger.is_prefix() && registry.prefix_rhs_is_reserved(binding.trigger.combo()) {
         if source == BindingSource::Default && registry.prefix_source == BindingSource::User {
@@ -1120,11 +1141,10 @@ fn reject_binding(
         return true;
     }
 
-    // hall: `prefix+(` and `prefix+shift+9` are one key (and `prefix+)` and `prefix+shift+0`):
-    // the binding registered first keeps it, a user's before any default, as for any clash. A
+    // hall: `prefix+(` and an indexed `prefix+shift+9` are one key: the binding registered first keeps it, a user's before any default, as for any clash. A
     // default lost this way is reported too, since the user named only the other half of the
     // pair.
-    if let Some((first_binding, first_label)) = registry.shifted_digit_conflict(binding) {
+    if let Some((first_binding, first_label)) = registry.shifted_digit_conflict(binding, indexed) {
         let first_field = &first_binding.field;
         let diag = format!(
             "{}: the same key as {first_label}; kept {first_field}, disabled {field}",
@@ -1830,6 +1850,30 @@ next_tab = "prefix+n"
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_plain_prefix_shift_9_or_0_binding_leaves_the_walk_on_prefix_paren() {
+        // A non-indexed binding on `prefix+shift+9` never receives text `(`, so it is not the
+        // same key as the walk: no diagnostic, and `(` and `)` still walk.
+        let config = toml::from_str::<Config>(
+            "[keys]\ntoggle_sidebar = \"prefix+shift+9\"\nnew_tab = \"prefix+shift+0\"\n",
+        )
+        .expect("config");
+        assert_eq!(config.collect_diagnostics(), Vec::<String>::new());
+        let kb = config.keybinds();
+        let resolve = |key: TerminalKey| match crate::input::resolve_prefix_binding(&kb, &key) {
+            Some(crate::input::KeybindMatch::Action(action)) => Some(action),
+            _ => None,
+        };
+        assert_eq!(
+            resolve(TerminalKey::new(KeyCode::Char('('), KeyModifiers::empty())),
+            Some(crate::input::KeybindAction::PreviousTabAcrossWorkspaces)
+        );
+        assert_eq!(
+            resolve(TerminalKey::new(KeyCode::Char(')'), KeyModifiers::empty())),
+            Some(crate::input::KeybindAction::NextTabAcrossWorkspaces)
+        );
     }
 
     #[test]
