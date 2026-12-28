@@ -18,13 +18,19 @@ pub(super) struct AgentRow {
 }
 
 /// hall: what the agents list last scrolled to show: the highlighted row's pane, the number of
-/// rows and the list's height. The list scrolls the highlighted row into view only when one of
-/// them changes, so a wheel or scrollbar scroll stays where it is put until then.
+/// rows, the list's height, and where the highlighted row starts (lines from the top of the
+/// list, gaps included) and how tall it is. The list scrolls the highlighted row into view only
+/// when one of them changes, and only if the row is then not fully in view, so a wheel or
+/// scrollbar scroll stays where it is put until then. The row's start and height change when a
+/// row above it, or the row itself, gains or loses a line (a subtitle arrives), or a priority
+/// sort moves it; never on a scroll.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct AgentRevealAnchor {
     pane_id: String,
     rows: usize,
     body_height: u16,
+    row_start: usize,
+    row_height: u16,
 }
 
 pub(super) fn ordered_agent_pane_ids(
@@ -218,15 +224,22 @@ pub(super) fn render_agent_list<T>(
         })
         .collect::<Vec<_>>();
     // hall: the highlighted row, name and subtitle, is scrolled fully into view, by as little as
-    // it takes, when it changes, when a row comes or goes, or when the list's height changes.
+    // it takes, when it changes, when a row comes or goes, when the list's height changes, or
+    // when the row moves or changes height (a reveal of a row already in view moves nothing).
     let focused = rows
         .iter()
         .enumerate()
         .find_map(|(index, row)| focused_pane(row).map(|pane_id| (index, pane_id)));
-    let anchor = focused.map(|(_, pane_id)| AgentRevealAnchor {
+    let anchor = focused.map(|(index, pane_id)| AgentRevealAnchor {
         pane_id: pane_id.to_owned(),
         rows: rows.len(),
         body_height: body.height,
+        row_start: row_heights[..index]
+            .iter()
+            .zip(&gaps)
+            .map(|(height, gap)| usize::from(*height) + usize::from(*gap))
+            .sum(),
+        row_height: row_heights[index],
     });
     if anchor != *reveal_anchor {
         if let Some((target, _)) = focused {

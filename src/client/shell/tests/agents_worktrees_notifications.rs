@@ -1573,3 +1573,122 @@ fn next_agent_leaves_the_scroll_to_the_list() {
     let shown = focus_agent(&mut state, 12, 11);
     assert_eq!(shown.last(), Some(&11));
 }
+
+/// hall: rows of a name over the terminal title, so a row gains its second line when its pane
+/// sets a title.
+fn titled_rows_config() -> Config {
+    let mut config = Config::default();
+    config.ui.sidebar.agents.rows = vec![
+        vec![
+            crate::config::AgentSidebarToken::StateIcon,
+            crate::config::AgentSidebarToken::Agent,
+        ],
+        vec![crate::config::AgentSidebarToken::TerminalTitle],
+    ];
+    config
+}
+
+fn show_agents(state: &mut ClientShellState, projected: ClientShellSnapshot) -> Vec<usize> {
+    state.set_snapshot(Box::new(projected));
+    state.set_pane_surface(surface());
+    state.compose(106, 20).expect("agents list");
+    visible_agent_rows(state)
+}
+
+fn agent_row_rect(state: &ClientShellState, index: usize) -> Option<Rect> {
+    state
+        .hits
+        .agents
+        .iter()
+        .find(|(_, pane_id)| *pane_id == format!("agent-pane-{index}"))
+        .map(|(rect, _)| *rect)
+}
+
+#[test]
+fn agents_list_keeps_the_highlighted_row_in_view_when_a_status_line_is_added() {
+    let config = titled_rows_config();
+
+    // The highlighted row at the list's bottom gains its own second line.
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    let shown = focus_agent(&mut state, 12, 0).len();
+    assert!(shown < 12);
+    let target = shown + 2;
+    let below = focus_agent(&mut state, 12, target);
+    assert_eq!(below.last(), Some(&target));
+    let mut projected = agent_list_snapshot(12, Some(target));
+    projected.agents[target].terminal_title = Some("reading the brief".into());
+    let after = show_agents(&mut state, projected);
+    assert_eq!(after.last(), Some(&target), "{after:?}");
+    assert_eq!(
+        agent_row_rect(&state, target).map(|rect| rect.height),
+        Some(2)
+    );
+
+    // Every row gains a second line, the ones above the highlighted row included.
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    let below = focus_agent(&mut state, 12, target);
+    assert_eq!(below.last(), Some(&target));
+    let mut projected = agent_list_snapshot(12, Some(target));
+    for agent in &mut projected.agents {
+        agent.terminal_title = Some("a title".into());
+    }
+    let after = show_agents(&mut state, projected);
+    assert_eq!(after.last(), Some(&target), "{after:?}");
+    assert_eq!(
+        agent_row_rect(&state, target).map(|rect| rect.height),
+        Some(2)
+    );
+}
+
+#[test]
+fn agents_list_follows_the_highlighted_row_when_a_priority_sort_moves_it() {
+    let mut config = Config::default();
+    config.ui.agent_panel_sort = crate::config::AgentPanelSortConfig::Priority;
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    let mut projected = agent_list_snapshot(12, Some(0));
+    projected.agents[0].agent_status = AgentStatus::Working;
+    let shown = show_agents(&mut state, projected.clone());
+    assert_eq!(shown.first(), Some(&0));
+    assert!(shown.len() < 12);
+
+    // Every other agent turns blocked: the highlighted row drops to the end, below the fold.
+    for agent in projected.agents.iter_mut().skip(1) {
+        agent.agent_status = AgentStatus::Blocked;
+    }
+    let shown = show_agents(&mut state, projected);
+    assert_eq!(shown.last(), Some(&0), "{shown:?}");
+    assert_eq!(state.agent_scroll, state.hits.agent_max_scroll);
+}
+
+#[test]
+fn agents_list_keeps_a_manual_scroll_while_the_highlighted_row_stays_put() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&titled_rows_config()));
+    let shown = focus_agent(&mut state, 12, 0);
+    assert_eq!(shown.first(), Some(&0));
+    let body = state.hits.agent_body;
+    for _ in 0..12 {
+        state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: body.x + 1,
+            row: body.y,
+            modifiers: KeyModifiers::empty(),
+        })]);
+    }
+    let scrolled = state.agent_scroll;
+    assert!(scrolled > 0);
+
+    // Rows below the highlighted one change status and gain a second line; the highlighted row
+    // keeps its place and height, so the list stays where the wheel put it.
+    let mut projected = agent_list_snapshot(12, Some(0));
+    for (index, agent) in projected.agents.iter_mut().enumerate().skip(1) {
+        agent.agent_status = AgentStatus::Blocked;
+        if index % 2 == 0 {
+            agent.terminal_title = Some("a title".into());
+        }
+    }
+    for _ in 0..3 {
+        let shown = show_agents(&mut state, projected.clone());
+        assert_eq!(state.agent_scroll, scrolled);
+        assert!(!shown.contains(&0), "{shown:?}");
+    }
+}
