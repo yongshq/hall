@@ -1110,8 +1110,8 @@ pub struct ChangesConfig {
     /// a second). 0 turns the timer off. Default: 10000.
     pub refresh_interval_ms: u64,
     /// Which sets the Changes panel lists at start: `follow`, those of what the focused pane
-    /// works on (its errand, its reeve's errands, or its folder's repository), or `all`. `a`
-    /// in the panel switches between them. Default: follow.
+    /// works on (its errand, its reeve's errands, the errand whose copy it stands in, or its
+    /// folder's repository), or `all`. `a` in the panel switches between them. Default: follow.
     pub scope: ChangesScopeConfig,
 }
 

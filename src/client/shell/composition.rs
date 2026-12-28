@@ -106,8 +106,8 @@ impl ClientShellState {
         // hall: alerts whose trigger has cleared, or whose pane the liege moved to, go before
         // the tree is drawn (decision 63).
         self.prune_reeve_alerts();
-        // hall: the Changes list follows the pane focused now; the diff of a file that moves
-        // its selection to is asked for at the next tick.
+        // hall: the Changes list follows the pane focused now; the diff of the file a new view
+        // selects is asked for at the next tick, if it is not read yet.
         if self.changes.visible && self.sync_changes_view() {
             self.changes.view_moved = true;
         }

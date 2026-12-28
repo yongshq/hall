@@ -172,9 +172,12 @@ pub(crate) struct ClientChangesPanel {
     /// The sets the list shows, resolved from the scope and the pane followed at each frame,
     /// key and tick (`sync_changes_view`).
     pub(crate) view: ChangesView,
-    /// A frame's new view moved the selection: the next tick asks for the diff of the file
-    /// now selected, while the preview shows.
+    /// A frame resolved a new view: the next tick asks for the diff of the file it selects, if
+    /// that is not read yet, while the preview shows.
     pub(crate) view_moved: bool,
+    /// The working directory followed last and its real path, read once for each directory
+    /// followed (`changes_view`), whatever view it resolved to.
+    pub(crate) followed_real: std::cell::RefCell<Option<(PathBuf, PathBuf)>>,
 }
 
 impl ClientChangesPanel {
@@ -216,19 +219,18 @@ impl ClientChangesPanel {
     }
 
     /// The view changed, or the sets under it: a selected file it no longer shows gives way to
-    /// the first file it shows (under a filter, the first the filter keeps). True when the
-    /// selection moved.
-    pub(crate) fn settle_view(&mut self) -> bool {
+    /// the first file it shows (under a filter, the first the filter keeps).
+    pub(crate) fn settle_view(&mut self) {
         if self.shown(self.selected_set, self.selected_file)
             && self
                 .sets
                 .get(self.selected_set)
                 .is_some_and(|set| self.selected_file < set.files.len())
         {
-            return false;
+            return;
         }
         let Some((set, file)) = self.first_shown() else {
-            return false;
+            return;
         };
         self.selected_set = set;
         self.selected_file = file;
@@ -237,7 +239,6 @@ impl ClientChangesPanel {
         if self.filtering() {
             self.aim_at_first_match();
         }
-        true
     }
 
     /// What the list shows, as its scope row words it: `All`, `This session: <errand>`,
@@ -510,7 +511,9 @@ impl ClientShellState {
     /// The sets the list shows. Under follow, the main pane focused last decides (the one the
     /// focus goes back to while the panel has the keys): a hand's pane shows its errand's set,
     /// a reeve's the sets of its errands, as the listing names their panes in this session, as
-    /// the reeve tree does; any other its folder's repositories.
+    /// the reeve tree does; any other pane standing in an errand's copy of this session that
+    /// errand's set (the deepest copy, for one inside another); any other its folder's
+    /// repositories.
     pub(super) fn changes_view(&self) -> ChangesView {
         if self.changes_scope() == ChangesScope::All {
             return ChangesView::All;
@@ -550,25 +553,56 @@ impl ClientShellState {
         };
         // The scan names a repository by its real path; the pane's may go through a link
         // (`/tmp`). Read once for each folder followed, and only on this machine.
-        let real = match &self.changes.view {
-            ChangesView::Folder { cwd: before, real } if *before == cwd => real.clone(),
-            _ if self.active_endpoint_id == ClientEndpointId::Local => {
-                crate::worktree::canonical_or_original(&cwd)
+        let real = {
+            let mut followed = self.changes.followed_real.borrow_mut();
+            match followed.as_ref() {
+                Some((before, real)) if *before == cwd => real.clone(),
+                _ => {
+                    let real = if self.active_endpoint_id == ClientEndpointId::Local {
+                        crate::worktree::canonical_or_original(&cwd)
+                    } else {
+                        cwd.clone()
+                    };
+                    *followed = Some((cwd.clone(), real.clone()));
+                    real
+                }
             }
-            _ => cwd.clone(),
         };
+        // A pane in an errand's copy (a dev server, a shell to look around) works on that
+        // errand, as its hand does: the listing in memory names the copies, no read of git.
+        if let (Some(listing), Some(session)) = (
+            self.reeve_listing.as_ref(),
+            self.config.reeve_tree_session.as_deref(),
+        ) {
+            let errand = listing
+                .errands
+                .iter()
+                .filter(|errand| errand.session.in_session(session))
+                .filter_map(|errand| {
+                    let copy = Path::new(errand.work.as_ref()?.copy.as_deref()?);
+                    (copy.is_absolute() && (cwd.starts_with(copy) || real.starts_with(copy)))
+                        .then(|| (copy.components().count(), errand))
+                })
+                .max_by_key(|(depth, _)| *depth);
+            if let Some((_, errand)) = errand {
+                return ChangesView::Errand(errand.id.clone());
+            }
+        }
         ChangesView::Folder { cwd, real }
     }
 
     /// Resolves the view again; a new one keeps the selected file when it still shows, else
-    /// selects the first it shows. True when the selection moved.
+    /// selects the first it shows. True when the view changed, so the file it selects may need
+    /// its diff read: a view that shows the selection where the one before did not asks for
+    /// it although the selection did not move.
     pub(super) fn sync_changes_view(&mut self) -> bool {
         let view = self.changes_view();
         if view == self.changes.view {
             return false;
         }
         self.changes.view = view;
-        self.changes.settle_view()
+        self.changes.settle_view();
+        true
     }
 
     /// `a`: follow or all, the other one, kept until `a` again.
@@ -795,7 +829,8 @@ impl ClientShellState {
         if !self.changes.visible {
             return;
         }
-        // The pane followed may have changed since the last frame, or the listing under it.
+        // The pane followed may have changed since the last frame, or the listing under it: a
+        // new view may show a file whose diff is not read, moved to or not.
         if self.sync_changes_view() {
             outcome.repaint = true;
             self.changes.view_moved = true;

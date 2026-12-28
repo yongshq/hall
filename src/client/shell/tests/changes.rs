@@ -3511,7 +3511,12 @@ fn the_git_files_are_looked_at_off_the_ui_thread_one_look_at_a_time() {
 /// The panel shown on `sets`, its keys given back to the panes, so the list follows the pane
 /// focused; its scope is `[changes] scope`'s, follow by default.
 fn following(sets: Vec<ChangeSet>) -> ClientShellState {
-    let mut state = super::reeve_tree::reeve_state(super::reeve_tree::listing());
+    following_listing(super::reeve_tree::listing(), sets)
+}
+
+/// As `following`, under `listing`.
+fn following_listing(listing: ReeveListing, sets: Vec<ChangeSet>) -> ClientShellState {
+    let mut state = super::reeve_tree::reeve_state(listing);
     frame_at(&mut state, WIDE);
     let open = press(&mut state, CTRL_SHIFT_G);
     let generation = answer_pane_list(&mut state, &open, &[]).generation;
@@ -3802,4 +3807,148 @@ fn changes_scope_is_follow_by_default_and_all_by_config() {
     // `a` follows from all too.
     state.changes.scope = Some(ChangesScope::Follow);
     assert_eq!(state.changes_view(), ChangesView::Nothing, "no listing yet");
+}
+
+/// The sets of the scope tests but bertil-probe's: its hand's pane shows an empty list.
+fn sets_but_bertil_s() -> Vec<ChangeSet> {
+    scope_sets()
+        .into_iter()
+        .filter(|set| set.key != "errand:bertil-probe")
+        .collect()
+}
+
+/// The pane `pane` stands in `cwd`, as the server's next snapshot says.
+fn stand_in(state: &mut ClientShellState, pane: &str, cwd: &str) {
+    let mut snapshot = state.snapshot.as_deref().cloned().expect("a snapshot");
+    for each in &mut snapshot.panes {
+        if each.pane_id == pane {
+            each.foreground_cwd = Some(cwd.into());
+        }
+    }
+    state.set_snapshot(Box::new(snapshot));
+}
+
+/// The reeve tree's listing with ansel-fix's copy at /r/hall.worktrees/ansel-fix and
+/// ansel-review's inside it, at its `inner` folder.
+fn listing_with_copies() -> ReeveListing {
+    let mut listing = super::reeve_tree::listing();
+    for (id, copy) in [
+        ("ansel-fix", "/r/hall.worktrees/ansel-fix"),
+        ("ansel-review", "/r/hall.worktrees/ansel-fix/inner"),
+    ] {
+        super::reeve_tree::errand_mut(&mut listing, id).work =
+            Some(crate::client::reeve_listing::ErrandWork {
+                repo: "/r/hall".into(),
+                copy: Some(copy.into()),
+                branch: Some(format!("feat/{id}")),
+                base: Some("main".into()),
+                landed: false,
+            });
+    }
+    listing
+}
+
+#[test]
+fn a_from_an_empty_view_asks_for_the_diff_of_the_file_it_now_shows() {
+    let mut state = following(sets_but_bertil_s());
+    focus_pane(&mut state, "p_b1");
+    let open = press(&mut state, CTRL_SHIFT_G);
+    let generation = answer_pane_list(&mut state, &open, &[]).generation;
+    state.receive_changes_scan(generation, sets_but_bertil_s());
+    let screen = screen_at(&mut state, WIDE);
+    assert!(screen.contains(" nothing here · a all"), "{screen}");
+    assert!(changes_of(&state).selected().is_none());
+    // The selection stays at the first file, out of view; all shows it, unread.
+    let all = press(&mut state, b"a");
+    assert_eq!(changes_of(&state).view, ChangesView::All);
+    assert_eq!(
+        (
+            changes_of(&state).selected_set,
+            changes_of(&state).selected_file
+        ),
+        (0, 0)
+    );
+    assert_eq!(diff_paths(&all), vec!["src/lib.rs"], "no j or k needed");
+    press(&mut state, b"\r");
+    assert!(state.receive_changes_diff(
+        generation,
+        "errand:ansel-fix",
+        "src/lib.rs",
+        false,
+        lib_diff()
+    ));
+    let screen = screen_at(&mut state, WIDE);
+    assert!(!screen.contains("reading diff"), "{screen}");
+    assert!(screen.contains("let c = 4;"), "{screen}");
+    // A read diff is not asked for again: back to follow and to all once more.
+    press(&mut state, b"a");
+    let again = press(&mut state, b"a");
+    assert!(diff_paths(&again).is_empty());
+}
+
+#[test]
+fn a_view_that_comes_to_show_an_unread_file_asks_for_its_diff_with_no_key() {
+    let mut state = following_listing(listing_with_copies(), scope_sets());
+    // p_p0 stands nowhere yet: nothing to follow.
+    focus_pane(&mut state, "p_p0");
+    let open = press(&mut state, CTRL_SHIFT_G);
+    let generation = answer_pane_list(&mut state, &open, &[]).generation;
+    state.receive_changes_scan(generation, scope_sets());
+    assert_eq!(changes_of(&state).view, ChangesView::Nothing);
+    assert!(changes_of(&state).selected().is_none());
+    // Its shell goes into ansel-fix's copy: the next tick shows ansel-fix's set, whose first
+    // file is the one selected all along, and asks for its diff.
+    stand_in(&mut state, "p_p0", "/r/hall.worktrees/ansel-fix/src");
+    let ticked = tick(&mut state, std::time::Instant::now());
+    assert_eq!(
+        changes_of(&state).view,
+        ChangesView::Errand("ansel-fix".into())
+    );
+    assert_eq!(diff_paths(&ticked), vec!["src/lib.rs"]);
+    // The same through a frame: it leaves the ask to the next tick.
+    stand_in(&mut state, "p_p0", "/elsewhere");
+    tick(&mut state, std::time::Instant::now());
+    stand_in(&mut state, "p_p0", "/r/hall.worktrees/ansel-fix");
+    screen_at(&mut state, WIDE);
+    assert!(changes_of(&state).view_moved);
+    let ticked = tick(&mut state, std::time::Instant::now());
+    assert_eq!(diff_paths(&ticked), vec!["src/lib.rs"]);
+}
+
+#[test]
+fn a_pane_in_an_errand_s_copy_shows_that_errand_s_set() {
+    let mut state = following_listing(listing_with_copies(), scope_sets());
+    // p_p0 is no reeve's or hand's pane: a shell the liege opened in ansel-fix's copy.
+    stand_in(&mut state, "p_p0", "/r/hall.worktrees/ansel-fix/src");
+    focus_pane(&mut state, "p_p0");
+    let screen = screen_at(&mut state, WIDE);
+    assert_eq!(
+        changes_of(&state).view,
+        ChangesView::Errand("ansel-fix".into())
+    );
+    assert!(screen.contains(" This session: ansel-fix"), "{screen}");
+    assert_eq!(listed_sets(&screen), vec!["ansel-fix, 2 commits"]);
+    // A copy inside another: the deepest the pane stands in.
+    stand_in(&mut state, "p_p0", "/r/hall.worktrees/ansel-fix/inner/src");
+    let screen = screen_at(&mut state, WIDE);
+    assert!(screen.contains(" This session: ansel-review"), "{screen}");
+    assert_eq!(listed_sets(&screen), vec!["ansel-review, 1 commit"]);
+    // A folder that only begins with a copy's name is not in it.
+    stand_in(&mut state, "p_p0", "/r/hall.worktrees/ansel-fixed");
+    screen_at(&mut state, WIDE);
+    assert!(matches!(
+        changes_of(&state).view,
+        ChangesView::Folder { .. }
+    ));
+    // An errand of another hall session is not followed into its copy.
+    let mut listing = listing_with_copies();
+    let fix = super::reeve_tree::errand_mut(&mut listing, "ansel-fix");
+    fix.session.name = Some("hall-dev-other".into());
+    state.set_reeve_listing(Ok(listing));
+    stand_in(&mut state, "p_p0", "/r/hall.worktrees/ansel-fix/src");
+    screen_at(&mut state, WIDE);
+    assert!(matches!(
+        changes_of(&state).view,
+        ChangesView::Folder { .. }
+    ));
 }
