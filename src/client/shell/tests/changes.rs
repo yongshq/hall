@@ -166,6 +166,7 @@ fn set(key: &str, group: Option<&str>, label: &str, state: Option<&str>) -> Chan
             },
         ],
         more_files: 0,
+        stamp: 0,
     }
 }
 
@@ -2523,4 +2524,435 @@ fn a_search_sent_before_the_panel_hid_never_lands_after_it_shows_again() {
         (false, None)
     );
     assert!(changes_of(&state).search.searching);
+}
+
+// The panel's own reads (keyboard.mdx, decision 79): a shown panel reads git again when its
+// repositories' git files change, on its timer and when the listing changes what it reads,
+// never two reads at once, and says how old a read is once it is old.
+
+/// A repository in a temp directory of its own, removed when dropped.
+struct TempRepo(PathBuf);
+
+impl Drop for TempRepo {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn git_in(repo: &std::path::Path, args: &[&str]) {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(args)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// A repository with one committed file, `notes.txt`, edited and not committed.
+fn repo_with_an_edit(name: &str) -> TempRepo {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let path = std::env::temp_dir().join(format!(
+        "hall-changes-fresh-{name}-{}-{nanos}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&path).unwrap();
+    let repo = TempRepo(crate::worktree::canonical_or_original(&path));
+    git_in(&repo.0, &["init", "--quiet", "-b", "main"]);
+    git_in(&repo.0, &["config", "user.email", "hall@example.invalid"]);
+    git_in(&repo.0, &["config", "user.name", "Hall Test"]);
+    git_in(&repo.0, &["config", "commit.gpgsign", "false"]);
+    std::fs::write(repo.0.join("notes.txt"), "one\n").unwrap();
+    git_in(&repo.0, &["add", "."]);
+    git_in(&repo.0, &["commit", "--quiet", "-m", "initial"]);
+    std::fs::write(repo.0.join("notes.txt"), "two\n").unwrap();
+    repo
+}
+
+/// Runs a scan as the scan thread does and hands its result to the panel.
+fn run_scan(state: &mut ClientShellState, request: &ChangesScanRequest) -> bool {
+    let watch = crate::client::changes::watch_stamps(request);
+    let sets = crate::client::changes::scan(request);
+    state.receive_changes_watch(request.generation, watch);
+    state.receive_changes_scan(request.generation, sets).0
+}
+
+/// The panel shown and given the keys on ctrl+shift+g, its first scan in, of the panes standing
+/// in `folders`.
+fn opened_on(folders: &[&str]) -> ClientShellState {
+    let mut state = super::reeve_tree::reeve_state(listing());
+    frame_at(&mut state, WIDE);
+    let open = press(&mut state, CTRL_SHIFT_G);
+    let scan = answer_pane_list(&mut state, &open, folders);
+    run_scan(&mut state, &scan);
+    state
+}
+
+fn tick(state: &mut ClientShellState, at: std::time::Instant) -> ClientShellInput {
+    let mut outcome = ClientShellInput::default();
+    state.tick_changes(at, &mut outcome);
+    outcome
+}
+
+/// Whether `outcome` starts a read of the panel: the server's panes asked for, or a scan.
+fn reads(outcome: &ClientShellInput) -> bool {
+    !scans(&outcome.actions).is_empty()
+        || outcome.actions.iter().any(|action| {
+            matches!(action, ClientShellAction::Endpoint { request, .. }
+                if matches!(request.method, crate::api::schema::Method::PaneList(_)))
+        })
+}
+
+fn paths_shown(state: &ClientShellState) -> Vec<String> {
+    changes_of(state)
+        .sets
+        .iter()
+        .flat_map(|set| set.files.iter().map(|file| file.path.clone()))
+        .collect()
+}
+
+#[test]
+fn an_unfocused_panel_drops_an_edit_discarded_from_a_shell_within_its_interval() {
+    // The liege's repro: the panel open on a repository with one uncommitted edit, left open
+    // but unfocused, the edit discarded from a shell; the panel lists it no more within its
+    // interval, with no key and no focus.
+    let repo = repo_with_an_edit("repro");
+    let folder = repo.0.to_str().unwrap().to_owned();
+    let mut state = opened_on(&[&folder]);
+    assert_eq!(paths_shown(&state), vec!["notes.txt"]);
+    press(&mut state, b"\x1b");
+    assert!(!changes_of(&state).focused() && changes_of(&state).visible);
+    git_in(&repo.0, &["checkout", "--", "notes.txt"]);
+    let interval = state.config.changes_refresh.expect("on by default");
+    assert_eq!(interval, std::time::Duration::from_secs(10));
+    let start = std::time::Instant::now();
+    let mut read = None;
+    for second in 0..=interval.as_secs() {
+        let outcome = tick(&mut state, start + std::time::Duration::from_secs(second));
+        if reads(&outcome) {
+            read = Some(outcome);
+            break;
+        }
+    }
+    let read = read.expect("a read within the interval");
+    assert!(!changes_of(&state).loading, "no `reading git…`");
+    let scan = answer_pane_list(&mut state, &read, &[&folder]);
+    assert!(run_scan(&mut state, &scan));
+    assert!(paths_shown(&state).is_empty(), "{:?}", paths_shown(&state));
+    assert!(
+        !changes_of(&state).focused(),
+        "the focus stays with the panes"
+    );
+    assert!(screen_at(&mut state, WIDE).contains("no changes in this hall"));
+}
+
+#[test]
+fn a_git_add_reads_again_at_the_next_look_with_the_timer_off() {
+    let repo = repo_with_an_edit("add");
+    let folder = repo.0.to_str().unwrap().to_owned();
+    let mut state = opened_on(&[&folder]);
+    state.config.changes_refresh = None;
+    let start = std::time::Instant::now();
+    // Nothing changed: no read, whatever the time.
+    assert!(!reads(&tick(&mut state, start)));
+    assert!(!reads(&tick(
+        &mut state,
+        start + std::time::Duration::from_secs(2)
+    )));
+    std::fs::write(repo.0.join("new.txt"), "new\n").unwrap();
+    git_in(&repo.0, &["add", "new.txt"]);
+    let read = tick(&mut state, start + std::time::Duration::from_secs(4));
+    assert!(reads(&read), "the index changed");
+    let scan = answer_pane_list(&mut state, &read, &[&folder]);
+    run_scan(&mut state, &scan);
+    assert_eq!(paths_shown(&state), vec!["new.txt", "notes.txt"]);
+    // The new stamps are kept: no read again until git changes again.
+    assert!(!reads(&tick(
+        &mut state,
+        start + std::time::Duration::from_secs(6)
+    )));
+}
+
+#[test]
+fn a_listing_that_changes_what_the_panel_reads_reads_again_and_one_that_does_not_never() {
+    let (mut state, _) = opened_with(sets());
+    // `opened_with` read the reeve tree's listing; the panel's own listing has work.
+    state.set_reeve_listing(Ok(listing()));
+    state.changes_listing_read();
+    let start = std::time::Instant::now();
+    let read = tick(&mut state, start);
+    assert!(reads(&read), "the errands it reads changed");
+    assert!(!reads(&tick(&mut state, start)), "one read at a time");
+    let scan = answer_pane_list(&mut state, &read, &[]);
+    assert_eq!(scan.errands.len(), 3, "the listing's errands");
+    state.receive_changes_watch(scan.generation, Vec::new());
+    state.receive_changes_scan(scan.generation, sets());
+    // Read again, the same listing changes nothing.
+    state.set_reeve_listing(Ok(listing()));
+    state.changes_listing_read();
+    assert!(!reads(&tick(
+        &mut state,
+        start + std::time::Duration::from_millis(1500)
+    )));
+    // A branch moved to another errand's work does.
+    let mut moved = listing();
+    let work = moved.errands[0].work.as_mut().expect("work");
+    work.branch = Some("feat/other".into());
+    state.set_reeve_listing(Ok(moved));
+    state.changes_listing_read();
+    assert!(reads(&tick(
+        &mut state,
+        start + std::time::Duration::from_millis(1600)
+    )));
+}
+
+#[test]
+fn the_folders_only_note_follows_every_listing_read_without_a_scan() {
+    let no_work = || -> ReeveListing {
+        let mut listing = listing();
+        for errand in &mut listing.errands {
+            errand.work = None;
+        }
+        listing
+    };
+    let (mut state, _) = opened_with(sets());
+    state.set_reeve_listing(Ok(no_work()));
+    state.changes_listing_read();
+    assert!(changes_of(&state)
+        .note
+        .as_deref()
+        .is_some_and(|note| note.contains("folders only")));
+    // The reeve updated to one whose listing names the work: the note goes at once.
+    state.set_reeve_listing(Ok(listing()));
+    state.changes_listing_read();
+    assert_eq!(changes_of(&state).note, None);
+    assert!(!screen_at(&mut state, WIDE).contains("folders only"));
+}
+
+#[test]
+fn a_hidden_panel_looks_at_nothing_and_reads_nothing() {
+    let repo = repo_with_an_edit("hidden");
+    let folder = repo.0.to_str().unwrap().to_owned();
+    let mut state = opened_on(&[&folder]);
+    press(&mut state, CTRL_SHIFT_G);
+    assert!(!changes_of(&state).visible);
+    git_in(&repo.0, &["add", "notes.txt"]);
+    state.set_reeve_listing(Ok(super::reeve_tree::listing()));
+    state.changes_listing_read();
+    let start = std::time::Instant::now();
+    for hours in [0, 1, 24] {
+        let outcome = tick(
+            &mut state,
+            start + std::time::Duration::from_secs(hours * 3600),
+        );
+        assert!(!reads(&outcome), "{hours}h");
+        assert!(!outcome.repaint);
+    }
+    assert_eq!(changes_of(&state).age, None);
+    // Never shown at all, the same.
+    let mut never = super::reeve_tree::reeve_state(listing());
+    frame_at(&mut never, WIDE);
+    assert!(!reads(&tick(
+        &mut never,
+        start + std::time::Duration::from_secs(3600)
+    )));
+}
+
+#[test]
+fn a_read_with_nothing_new_keeps_the_search_its_lines_and_the_selection() {
+    let (mut state, request) = searching();
+    answer_index(&mut state, &request);
+    typed(&mut state, "needle");
+    press(&mut state, b"\r");
+    press(&mut state, b"\r");
+    assert_eq!(changes_of(&state).focus, ChangesFocus::Preview);
+    let before_selected = selected(&state);
+    let generation = changes_of(&state).generation;
+    let start = std::time::Instant::now();
+    let read = tick(&mut state, start + std::time::Duration::from_secs(11));
+    assert!(reads(&read));
+    let scan = answer_pane_list(&mut state, &read, &[]);
+    state.receive_changes_watch(scan.generation, Vec::new());
+    state.receive_changes_scan(scan.generation, search_sets());
+    assert!(state.take_changes_index().is_none(), "nothing read again");
+    let changes = changes_of(&state);
+    assert!(!changes.search.indexing(), "no `indexing…`");
+    assert_eq!(
+        changes.generation, generation,
+        "the diffs read stay this read's"
+    );
+    assert_eq!(selected(&state), before_selected);
+    assert_eq!(changes_of(&state).search.query, "needle");
+    assert_eq!(changes_of(&state).focus, ChangesFocus::Preview);
+    assert!(!changes_of(&state).search.index_is_empty());
+    assert!(!panel_text(&mut state).contains("indexing"));
+    // One set read differently: only it is read again, and the other keeps its diffs.
+    let mut changed = search_sets();
+    changed[1].stamp = 1;
+    let read = tick(&mut state, start + std::time::Duration::from_secs(22));
+    let scan = answer_pane_list(&mut state, &read, &[]);
+    state.receive_changes_watch(scan.generation, Vec::new());
+    state.receive_changes_scan(scan.generation, changed);
+    let again = state
+        .take_changes_index()
+        .expect("the changed set is read again");
+    let keys: Vec<_> = again.sets.iter().map(|set| set.set_key.as_str()).collect();
+    assert_eq!(keys, vec!["folder:/r/site"]);
+    assert_eq!(selected(&state), before_selected);
+    assert!(changes_of(&state)
+        .diffs
+        .keys()
+        .any(|(key, _, _)| key == "errand:ansel-fix"));
+    assert!(!changes_of(&state)
+        .diffs
+        .keys()
+        .any(|(key, _, _)| key == "folder:/r/site"));
+}
+
+#[test]
+fn a_read_keeps_the_preview_s_place_in_a_file_still_listed() {
+    let mut state = diff_focused((0..200).map(|n| format!("line {n}")).collect());
+    diff_rows(&mut state, 135, 40);
+    press(&mut state, b"\x04");
+    press(&mut state, b"\x04");
+    let scroll = changes_of(&state).diff_scroll;
+    assert!(scroll > 0);
+    // A file before it goes: the selected file moves up a place, and stays selected.
+    let mut fewer = sets();
+    fewer[0].files.insert(0, file_of("a/first.rs", false));
+    let read = tick(
+        &mut state,
+        std::time::Instant::now() + std::time::Duration::from_secs(11),
+    );
+    let scan = answer_pane_list(&mut state, &read, &[]);
+    state.receive_changes_scan(scan.generation, fewer);
+    let (set, file) = changes_of(&state).selected().expect("selected");
+    assert_eq!(
+        (set.key.as_str(), file.unwrap().path.as_str()),
+        ("errand:ansel-fix", "src/lib.rs")
+    );
+    assert_eq!(changes_of(&state).diff_scroll, scroll);
+}
+
+#[test]
+fn reasons_to_read_while_a_read_runs_read_once_more_after_it() {
+    let (mut state, _) = opened_with(sets());
+    let start = std::time::Instant::now();
+    let read = tick(&mut state, start + std::time::Duration::from_secs(11));
+    assert!(reads(&read));
+    // Three reasons while it runs: the timer, the listing, and the timer again.
+    let mut moved = listing();
+    moved.errands[0].work.as_mut().unwrap().branch = Some("feat/other".into());
+    state.set_reeve_listing(Ok(moved));
+    state.changes_listing_read();
+    for seconds in [12, 13, 30] {
+        let outcome = tick(&mut state, start + std::time::Duration::from_secs(seconds));
+        assert!(!reads(&outcome), "never two reads at once ({seconds}s)");
+    }
+    assert!(changes_of(&state).rerun);
+    let scan = answer_pane_list(&mut state, &read, &[]);
+    state.receive_changes_scan(scan.generation, sets());
+    // Once in, one more read, and only one.
+    let again = tick(&mut state, start + std::time::Duration::from_secs(31));
+    assert!(reads(&again));
+    assert!(!changes_of(&state).rerun);
+    assert!(!reads(&tick(
+        &mut state,
+        start + std::time::Duration::from_secs(32)
+    )));
+    // `r` meanwhile reads at once and takes the place of the panel's own read.
+    press(&mut state, b"r");
+    assert!(changes_of(&state).loading);
+    assert_eq!(changes_of(&state).auto, None);
+}
+
+#[test]
+fn an_old_read_says_its_age_and_dims_and_a_failed_read_keeps_the_last_good_one() {
+    let (mut state, _) = opened_with(sets());
+    let start = changes_of(&state).read_at.expect("read");
+    assert!(!panel_text(&mut state).contains(" ago"));
+    // The timer off: past a minute, the age shows.
+    state.config.changes_refresh = None;
+    tick(&mut state, start + std::time::Duration::from_secs(59));
+    assert_eq!(changes_of(&state).age, None);
+    let outcome = tick(&mut state, start + std::time::Duration::from_secs(80 * 60));
+    assert!(outcome.repaint);
+    assert_eq!(changes_of(&state).age.as_deref(), Some("1h 20m"));
+    assert!(
+        panel_text(&mut state).contains("read 1h 20m ago, r to refresh"),
+        "{}",
+        panel_text(&mut state)
+    );
+    // The timer on, the panel's own read fails: the sets stay, and it says they are stale.
+    state.config.changes_refresh = Some(std::time::Duration::from_secs(10));
+    let read = tick(
+        &mut state,
+        start + std::time::Duration::from_secs(80 * 60 + 1),
+    );
+    assert!(reads(&read));
+    let generation = changes_of(&state).auto.expect("its own read").0;
+    assert!(state.receive_changes_scan_failure(generation, "cannot read the panes: gone".into()));
+    assert_eq!(changes_of(&state).sets, sets());
+    let panel = panel_text(&mut state);
+    assert!(
+        panel.contains("stale: cannot read the panes: gone"),
+        "{panel}"
+    );
+    assert!(panel.contains("read 1h 20m ago"), "{panel}");
+    // With the query line open on the header's second row, the stale word shows under it.
+    press(&mut state, b"/");
+    let panel = panel_text(&mut state);
+    assert!(
+        panel.contains("stale: cannot read the panes: gone"),
+        "{panel}"
+    );
+    press(&mut state, b"\x1b");
+    // A good read clears both.
+    let read = tick(
+        &mut state,
+        start + std::time::Duration::from_secs(80 * 60 + 12),
+    );
+    let generation = changes_of(&state).auto.expect("its own read").0;
+    assert!(reads(&read));
+    state.receive_changes_scan(generation, sets());
+    assert_eq!(changes_of(&state).error, None);
+    assert_eq!(changes_of(&state).age, None);
+    assert!(!panel_text(&mut state).contains("stale"));
+}
+
+#[test]
+fn ages_are_worded_short() {
+    use crate::client::shell::changes::{age_words, changes_stale_after};
+    use std::time::Duration;
+    let cases = [
+        (45, "45s"),
+        (60, "1m"),
+        (59 * 60 + 59, "59m"),
+        (3600, "1h"),
+        (80 * 60, "1h 20m"),
+        (86_400, "1d"),
+        (86_400 + 3 * 3600 + 120, "1d 3h"),
+    ];
+    for (secs, words) in cases {
+        assert_eq!(age_words(Duration::from_secs(secs)), words);
+    }
+    assert_eq!(changes_stale_after(None), Duration::from_secs(60));
+    assert_eq!(
+        changes_stale_after(Some(Duration::from_secs(10))),
+        Duration::from_secs(30)
+    );
+    assert_eq!(
+        changes_stale_after(Some(Duration::from_secs(60))),
+        Duration::from_secs(120)
+    );
 }

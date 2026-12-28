@@ -1488,6 +1488,18 @@
       ]
     },
     {
+      "id": "changes",
+      "title": "Changes",
+      "keys": [
+        {
+          "key": "changes.refresh_interval_ms",
+          "type": "integer",
+          "default": "10000",
+          "description": "hall: while the Changes panel shows, how often it reads git again on its own, in milliseconds, for edits that change no git file; a commit, a `git add` or a checkout reads again within a second. 0 turns the timer off."
+        }
+      ]
+    },
+    {
       "id": "advanced",
       "title": "Advanced",
       "keys": [

@@ -173,9 +173,17 @@ impl ClientShellConfig {
             reeve_tree_session: None,
             reeve_listing: None,
             reeve_alert_focused_reply: true,
+            changes_refresh: None,
         };
         shell_config.apply_reeve_config(&config.reeve);
+        shell_config.apply_changes_config(&config.changes);
         shell_config
+    }
+
+    /// hall: the Changes panel's timer, at startup and on every reload.
+    fn apply_changes_config(&mut self, changes: &crate::config::ChangesConfig) {
+        self.changes_refresh = (changes.refresh_interval_ms > 0)
+            .then(|| std::time::Duration::from_millis(changes.refresh_interval_ms));
     }
 
     /// hall: turns the reeve tree on for the client's session when a listing command is
@@ -383,6 +391,9 @@ impl ClientShellConfig {
         }
         if !invalid_section("reeve") {
             self.apply_reeve_config(&config.reeve);
+        }
+        if !invalid_section("changes") {
+            self.apply_changes_config(&config.changes);
         }
 
         diagnostics

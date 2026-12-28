@@ -109,6 +109,47 @@ pub(crate) fn render_changes_panel(
         base.fg(p.overlay0),
     );
     let mut body = Rect::new(inner.x, inner.y + 2, inner.width, inner.height - 3);
+    // A failed read says so on the header's second row; while the query line takes that row,
+    // it says so here, under it.
+    if let Some(error) = o
+        .error
+        .as_deref()
+        .filter(|_| o.search.active() && body.height > 1)
+    {
+        put_text(
+            b,
+            body.x,
+            body.y,
+            body.width,
+            &fit_end(&format!(" {error}"), body.width as usize),
+            base.fg(p.yellow),
+        );
+        body.y += 1;
+        body.height -= 1;
+    }
+    // A read older than the panel reads on its own says how old it is, right under the
+    // header, and its list is dimmed: what it shows may be long gone.
+    if let Some(age) = o.age.as_deref().filter(|_| body.height > 1) {
+        let forms = [
+            format!(" read {age} ago, r to refresh"),
+            format!(" read {age} ago"),
+            format!(" {age} ago"),
+        ];
+        let text = forms
+            .iter()
+            .find(|form| display_width(form) <= body.width)
+            .unwrap_or(&forms[2]);
+        put_text(
+            b,
+            body.x,
+            body.y,
+            body.width,
+            &fit_end(text, body.width as usize),
+            base.fg(p.yellow),
+        );
+        body.y += 1;
+        body.height -= 1;
+    }
     // Under a filter, a word on the files whose lines it does not look through, and one on
     // those it looks through only up to their diff's cut, right under the query line. Each
     // has shorter forms, as the footers do, so a narrow panel keeps what it means.
@@ -150,6 +191,9 @@ pub(crate) fn render_changes_panel(
         body.height -= 1;
     }
     let (scroll, rows) = render_panel_list(b, body, o, base, p);
+    if o.age.is_some() {
+        b.set_style(body, Style::default().add_modifier(Modifier::DIM));
+    }
     render.list_scroll = scroll;
     render.file_rows = rows;
     if let Some(preview) = preview.filter(|area| area.width > 0 && area.height > 1) {
@@ -249,6 +293,8 @@ fn render_panel_header(
     );
     let (text, color) = if o.loading {
         (" reading git…".to_owned(), p.yellow)
+    } else if let Some(error) = o.error.as_deref() {
+        (format!(" {error}"), p.yellow)
     } else if let Some(note) = o.note.as_deref() {
         (format!(" {note}"), p.peach)
     } else {
@@ -1235,6 +1281,7 @@ mod tests {
                     head: "HEAD".into(),
                 },
                 copy: None,
+                stamp: 0,
                 files: vec![ChangedFile {
                     path: "a.rs".into(),
                     old_path: None,
@@ -1286,6 +1333,65 @@ mod tests {
         let row: String = (0..50).map(|x| b[(x, 1)].symbol().to_owned()).collect();
         assert!(row.contains("plain"), "{row:?}");
         assert!((0..50).all(|x| !b[(x, 1)].modifier.contains(Modifier::BOLD)));
+    }
+
+    #[test]
+    fn an_old_read_says_its_age_under_the_header_and_dims_its_list() {
+        use crate::client::changes::{ChangeSet, ChangeSource, ChangedFile};
+        let p = Palette::catppuccin();
+        let draw = |age: Option<&str>, width: u16| {
+            let panel = ClientChangesPanel {
+                age: age.map(str::to_owned),
+                sets: vec![ChangeSet {
+                    key: "folder:/r".into(),
+                    group: None,
+                    label: "reeve: uncommitted".into(),
+                    state: None,
+                    source: ChangeSource::Worktree {
+                        root: "/r".into(),
+                        head: "HEAD".into(),
+                    },
+                    copy: None,
+                    files: vec![ChangedFile {
+                        path: ".claude/settings.json".into(),
+                        old_path: None,
+                        status: 'M',
+                        added: Some(1),
+                        removed: Some(1),
+                        untracked: false,
+                        uncommitted: false,
+                        special: None,
+                    }],
+                    more_files: 0,
+                    stamp: 0,
+                }],
+                ..ClientChangesPanel::default()
+            };
+            let area = Rect::new(0, 0, width, 10);
+            let mut b = Buffer::empty(area);
+            render_changes_panel(&mut b, area, None, &panel, None, &p);
+            let rows: Vec<String> = (0..10)
+                .map(|y| (0..width).map(|x| b[(x, y)].symbol().to_owned()).collect())
+                .collect();
+            let file_row = rows
+                .iter()
+                .position(|row| row.contains("ettings.json"))
+                .unwrap_or_else(|| panic!("the file listed: {rows:#?}"));
+            let dim = (1..width).all(|x| b[(x, file_row as u16)].modifier.contains(Modifier::DIM));
+            (rows, dim)
+        };
+        let (rows, dim) = draw(None, 40);
+        assert!(!rows.iter().any(|row| row.contains(" ago")), "{rows:?}");
+        assert!(!dim, "a fresh read is not dimmed");
+        let (rows, dim) = draw(Some("1h 20m"), 40);
+        assert!(
+            rows[2].contains("read 1h 20m ago, r to refresh"),
+            "{rows:?}"
+        );
+        assert!(dim, "an old read is dimmed");
+        // Narrow, the age keeps what it means.
+        let (rows, _) = draw(Some("1h 20m"), 26);
+        assert!(rows[2].contains("read 1h 20m ago"), "{rows:?}");
     }
 
     fn file_row(path: &str, width: u16, hit: Option<ChangesHit>) -> String {
@@ -1375,6 +1481,7 @@ mod tests {
                 copy: None,
                 files,
                 more_files: 0,
+                stamp: 0,
             }],
             ..ClientChangesPanel::default()
         };

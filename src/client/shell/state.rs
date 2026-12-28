@@ -116,6 +116,9 @@ pub(crate) struct ClientShellConfig {
     /// hall: whether a reeve's reply alerts while its tab is the focused active one, lifting
     /// herdr's suppression there (`[reeve] alert_focused_reply`, decisions 22, 35 and 62).
     pub(super) reeve_alert_focused_reply: bool,
+    /// hall: how often the Changes panel reads git again on its own while it shows, none for
+    /// never (`[changes] refresh_interval_ms`).
+    pub(super) changes_refresh: Option<std::time::Duration>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

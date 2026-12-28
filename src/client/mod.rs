@@ -739,6 +739,9 @@ async fn run_client_loop(
                 if let Some(shell) = state.shell.as_mut().filter(|_| current) {
                     // A read showing a hand newly stuck or asking rings (decision 62).
                     let effects = shell.set_reeve_listing(read);
+                    // hall: the Changes panel's note follows the listing, and a listing that
+                    // changes what it reads reads again at the next tick.
+                    shell.changes_listing_read();
                     // hall: a Changes panel shown at start scans once the listing is in.
                     if let Some(request) = shell.take_due_changes_scan() {
                         changes::spawn_scan(request, event_tx.clone());
@@ -750,8 +753,20 @@ async fn run_client_loop(
                     }
                 }
             }
-            ClientLoopEvent::ChangesScanned(generation, sets) => {
+            ClientLoopEvent::ChangesScanFailed(generation, reason) => {
                 if let Some(shell) = state.shell.as_mut() {
+                    if shell.receive_changes_scan_failure(generation, reason) {
+                        if let Some(frame) =
+                            shell.compose(state.reported_size.0, state.reported_size.1)
+                        {
+                            state.present_frame(frame);
+                        }
+                    }
+                }
+            }
+            ClientLoopEvent::ChangesScanned(generation, sets, watch) => {
+                if let Some(shell) = state.shell.as_mut() {
+                    shell.receive_changes_watch(generation, watch);
                     let (repaint, diff) = shell.receive_changes_scan(generation, sets);
                     if let Some(request) = diff {
                         changes::spawn_diff(request, event_tx.clone());
@@ -2140,6 +2155,8 @@ async fn run_client_loop(
                         }
                         let (effects, notification_repaint) = shell.tick_notifications(now);
                         outcome.repaint |= notification_repaint | shell.tick_copy_feedback(now);
+                        // hall: the Changes panel reads git again on its own while it shows.
+                        shell.tick_changes(now, &mut outcome);
                         let frame = outcome
                             .repaint
                             .then(|| shell.compose(state.reported_size.0, state.reported_size.1))

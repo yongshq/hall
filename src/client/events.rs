@@ -25,8 +25,11 @@ pub(super) enum ClientLoopEvent {
     EndpointCatalog(Result<Vec<endpoint::SavedSshEndpoint>, String>),
     /// hall: a changed read of reeve's listing (plan step 3), from the reader of that generation.
     ReeveListing(u64, reeve_listing::ReeveListingRead),
-    /// hall: the Changes view's scan of that generation, done off the UI thread.
-    ChangesScanned(u64, Vec<changes::ChangeSet>),
+    /// hall: the Changes view's scan of that generation, done off the UI thread, with the git
+    /// files that tell when what it read changes, stamped before it ran.
+    ChangesScanned(u64, Vec<changes::ChangeSet>, changes::GitWatch),
+    /// hall: the Changes view's scan of that generation failed off the UI thread, and why.
+    ChangesScanFailed(u64, String),
     /// hall: one file's diff for the Changes view, read off the UI thread.
     ChangesDiff {
         generation: u64,

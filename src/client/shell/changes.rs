@@ -7,13 +7,15 @@
 //! panes to its left. The sets and each diff are read off the UI thread
 //! (`crate::client::changes`); the panel shows what it has and asks for the rest.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use super::*;
 use crate::client::changes::{
     ChangeSet, ChangedFile, ChangesDiffRequest, ChangesIndexRequest, ChangesScanRequest,
-    ChangesSearchRequest, ErrandSource, FileDiff, IndexedFile, SearchHits,
+    ChangesSearchRequest, ErrandSource, FileDiff, GitWatch, IndexedFile, SearchHits,
 };
 use crate::client::reeve_listing::{HandState, ReeveListing};
 use crate::client::shell::changes_search::{push_query_text, ChangesSearch};
@@ -54,8 +56,34 @@ pub(crate) struct ClientChangesPanel {
     pub(crate) diff_scroll: usize,
     /// Diffs read so far, by set key, path and whether the file is a copy's uncommitted edit.
     pub(crate) diffs: HashMap<(String, String, bool), FileDiff>,
-    /// A word on what the panel could not look at.
+    /// A word on what the panel could not look at, from the listing: set again from every
+    /// read of the listing, not only at a scan.
     pub(crate) note: Option<String>,
+    /// Why the last read failed; the sets shown are the last good read's.
+    pub(crate) error: Option<String>,
+    /// When the read whose sets show started; none before the first.
+    pub(crate) read_at: Option<Instant>,
+    /// When the read the liege asked for (shown, focused, `r`) that runs started.
+    pub(crate) scan_started: Option<Instant>,
+    /// When the last read of either kind started, which the timer counts from.
+    pub(crate) last_try: Option<Instant>,
+    /// The panel's own read under way, its generation and start. Until it is in, the sets, the
+    /// diffs and the search stay as they are; once in, only what it read differently changes.
+    pub(crate) auto: Option<(u64, Instant)>,
+    /// A reason to read again came while a read ran: one more read once it is in, however
+    /// many came.
+    pub(crate) rerun: bool,
+    /// The listing changed what a read looks at since the last read.
+    pub(crate) listing_changed: bool,
+    /// The errands, and the copies left out of the folders, the last read looked at.
+    pub(crate) read_errands: Option<(Vec<ErrandSource>, Vec<PathBuf>)>,
+    /// The git files of the repositories the last read looked at, as they were stamped then.
+    pub(crate) watch: GitWatch,
+    /// When the panel looks at the git files and its timer next.
+    pub(crate) next_look: Option<Instant>,
+    /// How long ago the sets shown were read, once that is older than the panel reads on its
+    /// own (`1h 20m`): the list dims and the panel says so.
+    pub(crate) age: Option<String>,
     /// The selected diff's rows at the width last drawn, built again when either changes.
     pub(crate) diff_layout: std::cell::RefCell<Option<super::render::DiffLayout>>,
     /// The last mouse press landed on the panel or its preview, so its drags and release are
@@ -134,6 +162,42 @@ pub(crate) fn diff_key(set: &ChangeSet, file: &ChangedFile) -> (String, String, 
 
 /// Every scan gets a generation of its own, so a late result of an earlier one is not shown.
 static GENERATION: AtomicU64 = AtomicU64::new(1);
+
+/// How often a shown panel looks at its repositories' git files and its timer.
+pub(crate) const CHANGES_LOOK: Duration = Duration::from_secs(1);
+
+/// How old a read may get before the panel says how old it is and dims its list: twice its
+/// timer, at least `CHANGES_STALE_MIN`; with the timer off, `CHANGES_STALE_UNTIMED`.
+pub(crate) const CHANGES_STALE_MIN: Duration = Duration::from_secs(30);
+pub(crate) const CHANGES_STALE_UNTIMED: Duration = Duration::from_secs(60);
+
+/// When a read of the panel is old enough to say so.
+pub(crate) fn changes_stale_after(refresh: Option<Duration>) -> Duration {
+    refresh.map_or(CHANGES_STALE_UNTIMED, |every| {
+        every.saturating_mul(2).max(CHANGES_STALE_MIN)
+    })
+}
+
+/// An age as the panel words it: `45s`, `12m`, `1h 20m`, `2d 3h`.
+pub(crate) fn age_words(age: Duration) -> String {
+    let secs = age.as_secs();
+    let (days, hours, minutes) = (secs / 86_400, secs / 3600 % 24, secs / 60 % 60);
+    if secs < 60 {
+        format!("{secs}s")
+    } else if secs < 3600 {
+        format!("{minutes}m")
+    } else if secs < 86_400 {
+        if minutes == 0 {
+            format!("{hours}h")
+        } else {
+            format!("{hours}h {minutes}m")
+        }
+    } else if hours == 0 {
+        format!("{days}d")
+    } else {
+        format!("{days}d {hours}h")
+    }
+}
 
 /// The hand state as the listing words it.
 fn hand_state_word(state: HandState) -> &'static str {
@@ -296,6 +360,10 @@ impl ClientShellState {
         self.set_changes_visible(false, outcome);
         // Hidden, the panel keeps no diff and no index: the next show reads git again.
         self.changes.forget_search();
+        // Nor does it read on its own: no look, no timer, no read waiting.
+        self.changes.rerun = false;
+        self.changes.listing_changed = false;
+        self.changes.next_look = None;
     }
 
     /// Gives the panel's list the keys, keeping the pane that had them to give them back to.
@@ -341,12 +409,25 @@ impl ClientShellState {
     /// snapshot has.
     pub(super) fn start_changes_scan(&mut self, outcome: &mut ClientShellInput) {
         let generation = GENERATION.fetch_add(1, Ordering::Relaxed);
+        let now = Instant::now();
         self.changes.scan_due = false;
         self.changes.generation = generation;
         self.changes.loading = true;
+        self.changes.scan_started = Some(now);
+        self.changes.last_try = Some(now);
+        // This read covers whatever the panel would have read on its own.
+        self.changes.auto = None;
+        self.changes.rerun = false;
+        self.changes.listing_changed = false;
         // A read for the search, of the sets before, is of no more use.
         self.changes.search.stop_index();
         outcome.repaint = true;
+        self.ask_changes_scan(generation, outcome);
+    }
+
+    /// Asks for a scan of `generation`: the server's panes first on the local machine, the
+    /// snapshot's otherwise (`start_changes_scan`).
+    fn ask_changes_scan(&mut self, generation: u64, outcome: &mut ClientShellInput) {
         let local = self.active_endpoint_id == ClientEndpointId::Local;
         let pane_list =
             crate::api::schema::Method::PaneList(crate::api::schema::PaneListParams::default());
@@ -396,7 +477,115 @@ impl ClientShellState {
             generation,
         );
         self.changes.note = note;
+        self.changes.read_errands = Some((request.errands.clone(), request.exclude.clone()));
         request
+    }
+
+    /// A read of the listing: the note on what it names is set again, and a listing that
+    /// changes what a read looks at (an errand's repository, copy, branch, base, state or
+    /// landing, an errand come or gone) has a shown panel read again at its next tick.
+    pub(in crate::client) fn changes_listing_read(&mut self) {
+        let (request, note) = changes_scan_request(
+            self.reeve_listing.as_ref(),
+            self.config.reeve_tree_session.as_deref(),
+            &[],
+            0,
+        );
+        self.changes.note = note;
+        let changed = self
+            .changes
+            .read_errands
+            .as_ref()
+            .is_some_and(|(errands, exclude)| {
+                *errands != request.errands || *exclude != request.exclude
+            });
+        if changed && self.changes.visible {
+            self.changes.listing_changed = true;
+        }
+    }
+
+    /// Whether the panel is shown and drawn, so it reads on its own: a hidden panel, or one
+    /// the terminal is too narrow for, looks at nothing.
+    fn changes_live(&self) -> bool {
+        self.changes.visible && !self.changes.scan_due && self.changes_panel_fits()
+    }
+
+    /// The panel's own reads, at each tick of the client loop while it is shown, focused or
+    /// not: once a second it looks at its repositories' git files (no git process) and its
+    /// timer (`[changes] refresh_interval_ms`), and reads again when a file changed, the timer
+    /// is due or the listing changed what it looks at. One read at a time: a reason that comes
+    /// while one runs reads once more after it. The age it shows is kept up to date too.
+    pub(in crate::client) fn tick_changes(&mut self, now: Instant, outcome: &mut ClientShellInput) {
+        if !self.changes_live() {
+            return;
+        }
+        let refresh = self.config.changes_refresh;
+        let age = self.changes.read_at.and_then(|read| {
+            let age = now.saturating_duration_since(read);
+            (age >= changes_stale_after(refresh)).then(|| age_words(age))
+        });
+        if age != self.changes.age {
+            self.changes.age = age;
+            outcome.repaint = true;
+        }
+        let running = self.changes.loading || self.changes.auto.is_some();
+        if std::mem::take(&mut self.changes.listing_changed) {
+            self.changes.rerun = true;
+        }
+        if !running && self.changes.next_look.is_none_or(|at| now >= at) {
+            self.changes.next_look = Some(now + CHANGES_LOOK);
+            let timer = refresh.is_some_and(|every| {
+                self.changes
+                    .last_try
+                    .is_none_or(|at| now.saturating_duration_since(at) >= every)
+            });
+            if timer || crate::client::changes::watch_changed(&self.changes.watch) {
+                self.changes.rerun = true;
+            }
+        }
+        if self.changes.rerun && !running {
+            self.changes.rerun = false;
+            self.start_auto_changes_scan(now, outcome);
+        }
+    }
+
+    /// Starts the panel's own read: as `r` reads, but the sets, the diffs, the search and the
+    /// selection stay as they are, with no `reading git…`, until it is in.
+    fn start_auto_changes_scan(&mut self, now: Instant, outcome: &mut ClientShellInput) {
+        let generation = GENERATION.fetch_add(1, Ordering::Relaxed);
+        self.changes.auto = Some((generation, now));
+        self.changes.last_try = Some(now);
+        self.ask_changes_scan(generation, outcome);
+    }
+
+    /// The git files the scan of `generation` stamped before it ran, kept when the scan is the
+    /// one the panel waits on.
+    pub(in crate::client) fn receive_changes_watch(&mut self, generation: u64, watch: GitWatch) {
+        let changes = &mut self.changes;
+        let auto = changes.auto.is_some_and(|(auto, _)| auto == generation);
+        if auto || (changes.loading && changes.generation == generation) {
+            changes.watch = watch;
+        }
+    }
+
+    /// A scan of `generation` failed. The sets shown stay, the last good read's, and the panel
+    /// says so. True when it was the one waited on, so the panel repaints.
+    pub(in crate::client) fn receive_changes_scan_failure(
+        &mut self,
+        generation: u64,
+        reason: String,
+    ) -> bool {
+        let changes = &mut self.changes;
+        if changes.auto.is_some_and(|(auto, _)| auto == generation) {
+            changes.auto = None;
+            changes.error = Some(format!("stale: {reason}"));
+        } else if changes.generation == generation {
+            changes.loading = false;
+            changes.error = Some(format!("{reason}; r tries again"));
+        } else {
+            return false;
+        }
+        changes.visible
     }
 
     /// The first scan of a panel shown at start, once there is a snapshot to take folders from:
@@ -407,22 +596,30 @@ impl ClientShellState {
             return None;
         }
         let generation = GENERATION.fetch_add(1, Ordering::Relaxed);
+        let now = Instant::now();
         self.changes.scan_due = false;
         self.changes.generation = generation;
         self.changes.loading = true;
+        self.changes.scan_started = Some(now);
+        self.changes.last_try = Some(now);
         let local = self.active_endpoint_id == ClientEndpointId::Local;
         Some(self.snapshot_changes_scan(generation, local))
     }
 
     /// The server's panes, asked for by `start_changes_scan`: scans with their working
     /// directories. A failed ask scans nothing (a cancelled request may start no action) and
-    /// says so; `r` asks again.
+    /// says so; `r` asks again. A failed ask of the panel's own read keeps the sets shown and
+    /// says they are stale.
     pub(super) fn receive_changes_panes(
         &mut self,
         generation: u64,
         result: Result<crate::api::schema::ResponseResult, ClientShellEndpointError>,
     ) -> (bool, Vec<ClientShellAction>) {
-        if self.changes.generation != generation {
+        let auto = self
+            .changes
+            .auto
+            .is_some_and(|(auto, _)| auto == generation);
+        if !auto && self.changes.generation != generation {
             return (false, Vec::new());
         }
         match result {
@@ -435,35 +632,64 @@ impl ClientShellState {
                 let request = self.changes_scan(generation, &cwds);
                 (true, vec![ClientShellAction::ChangesScan(request)])
             }
-            Ok(_) => {
-                self.changes.loading = false;
-                self.changes.note =
-                    Some("the server's pane list did not read; r tries again".into());
-                (true, Vec::new())
-            }
-            Err(error) => {
-                self.changes.loading = false;
-                self.changes.note = Some(format!(
-                    "cannot read the panes: {}; r tries again",
-                    error.message
-                ));
-                (true, Vec::new())
-            }
+            Ok(_) => (
+                self.receive_changes_scan_failure(
+                    generation,
+                    "the server's pane list did not read".into(),
+                ),
+                Vec::new(),
+            ),
+            Err(error) => (
+                self.receive_changes_scan_failure(
+                    generation,
+                    format!("cannot read the panes: {}", error.message),
+                ),
+                Vec::new(),
+            ),
         }
     }
 
-    /// Takes a scan's sets, keeping the selected file where it still is. The diffs read before
-    /// it are dropped, since the files may have changed. Returns whether to repaint, and the
-    /// diff to read for the file now selected while the preview shows.
+    /// Takes a scan's sets, keeping the selected file where it still is, and the preview's
+    /// place in it. The diffs read before it are dropped, since the files may have changed. Of
+    /// the panel's own read, a result that reads every set as before changes nothing (the
+    /// diffs, the search and its index stay, with no `indexing…`), and one that reads some set
+    /// differently drops and reads again only the sets it read differently. Returns whether to
+    /// repaint, and the diff to read for the file now selected while the preview shows.
     pub(in crate::client) fn receive_changes_scan(
         &mut self,
         generation: u64,
         sets: Vec<ChangeSet>,
     ) -> (bool, Option<ChangesDiffRequest>) {
         let changes = &mut self.changes;
-        if changes.generation != generation {
+        let auto = changes.auto.filter(|(auto, _)| *auto == generation);
+        if let Some((_, started)) = auto {
+            changes.auto = None;
+            changes.error = None;
+            changes.read_at = Some(started);
+            changes.age = None;
+            if sets == changes.sets {
+                return (changes.visible, None);
+            }
+            // Its sets show from here on: a diff or a read for the search of the sets before
+            // is of no more use.
+            changes.generation = generation;
+            changes.search.stop_index();
+        } else if changes.generation != generation {
             return (false, None);
+        } else {
+            changes.error = None;
+            changes.read_at = changes.scan_started;
+            changes.age = None;
         }
+        // The sets read as before, by the panel's own read: their diffs and lines stay.
+        let unchanged: HashSet<String> = if auto.is_some() {
+            sets.iter()
+                .filter(|set| changes.sets.iter().any(|before| before == *set))
+                .map(|set| set.key.clone())
+                .collect()
+        } else {
+            HashSet::new()
+        };
         let previous = changes.selected().map(|(set, file)| {
             (
                 set.key.clone(),
@@ -472,31 +698,31 @@ impl ClientShellState {
         });
         let before = std::mem::replace(&mut changes.sets, sets);
         changes.loading = false;
-        changes.diffs.clear();
+        changes
+            .diffs
+            .retain(|(set_key, _, _), _| unchanged.contains(set_key));
         changes.diff_layout.take();
-        let (set_index, file_index) = previous
+        let (set_index, file_index, same) = previous
             .and_then(|(key, path)| {
                 let set_index = changes.sets.iter().position(|set| set.key == key)?;
-                let file_index = path
-                    .and_then(|(path, uncommitted)| {
-                        changes.sets[set_index]
-                            .files
-                            .iter()
-                            .position(|file| file.path == path && file.uncommitted == uncommitted)
-                    })
-                    .unwrap_or(0);
-                Some((set_index, file_index))
+                let file_index = path.and_then(|(path, uncommitted)| {
+                    changes.sets[set_index]
+                        .files
+                        .iter()
+                        .position(|file| file.path == path && file.uncommitted == uncommitted)
+                });
+                Some((set_index, file_index.unwrap_or(0), file_index.is_some()))
             })
-            .unwrap_or((0, 0));
-        if (set_index, file_index) != (changes.selected_set, changes.selected_file) {
+            .unwrap_or((0, 0, false));
+        if !same {
             changes.diff_scroll = 0;
         }
         changes.selected_set = set_index;
         changes.selected_file = file_index;
         // The index was of the sets before: each file still listed keeps its lines and its hit
         // until its set is read again (`take_changes_index`), so a filter keeps it, and keeps
-        // it selected, meanwhile.
-        changes.carry_search_over(&before);
+        // it selected, meanwhile. A set read as before is not read again.
+        changes.carry_search_over(&before, &unchanged);
         if changes.refresh_hits() {
             changes.settle_selection();
         }

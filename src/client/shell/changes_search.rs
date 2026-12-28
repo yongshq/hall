@@ -39,6 +39,9 @@ pub(crate) struct ChangesSearch {
     /// read for it before (by the scan before) stay searched, so its files do not drop out of
     /// the list and come back.
     pending: HashSet<String>,
+    /// The keys of the sets the panel's own read found as they were, whose lines were all read
+    /// already: the next read for the search leaves them alone.
+    settled: HashSet<String>,
     /// By set key, how many of a set's files could not be read for the search (past what a
     /// part or the whole search keeps, or a failed read): their names are searched, their
     /// lines are not.
@@ -296,8 +299,10 @@ impl ClientChangesPanel {
     /// A scan replaced the sets (`before`): each file still listed keeps its lines read, its
     /// hit and the match last gone to in it, at its new place, until its set's files are read
     /// again (`index_request`). So a filter keeps showing a file found by its lines, and keeps
-    /// it selected, while its set is read again; a file no longer listed drops out.
-    pub(crate) fn carry_search_over(&mut self, before: &[ChangeSet]) {
+    /// it selected, while its set is read again; a file no longer listed drops out. A set of
+    /// `unchanged` (read as before by the panel's own read) whose lines were read in full is
+    /// not read again: its lines and its counts of files not searched stay.
+    pub(crate) fn carry_search_over(&mut self, before: &[ChangeSet], unchanged: &HashSet<String>) {
         let place: HashMap<(&str, &str, bool), (usize, usize)> = before
             .iter()
             .enumerate()
@@ -340,10 +345,20 @@ impl ClientChangesPanel {
         search.hits = Arc::new(hits);
         search.version += 1;
         search.found = None;
+        search.settled = if search.indexed_for.is_some() {
+            unchanged
+                .iter()
+                .filter(|key| !search.pending.contains(*key))
+                .cloned()
+                .collect()
+        } else {
+            HashSet::new()
+        };
         search.indexed_for = None;
         search.pending.clear();
-        search.unsearched.clear();
-        search.partial.clear();
+        let settled = &search.settled;
+        search.unsearched.retain(|key, _| settled.contains(key));
+        search.partial.retain(|key, _| settled.contains(key));
         search.current = search
             .current
             .and_then(|(set, file, line)| moved.get(&(set, file)).map(|&(s, f)| (s, f, line)));
@@ -395,7 +410,18 @@ impl ClientChangesPanel {
         // The diffs read already, and the index of their lines, count against what the search
         // keeps in all.
         let mut kept = 0;
+        let settled = std::mem::take(&mut self.search.settled);
         for (set_index, set) in self.sets.iter().enumerate() {
+            if settled.contains(&set.key) {
+                // Read as before: its lines stay, and its diffs still count.
+                kept += set
+                    .files
+                    .iter()
+                    .filter_map(|file| self.diffs.get(&diff_key(set, file)))
+                    .map(changes::resident_bytes)
+                    .sum::<usize>();
+                continue;
+            }
             let mut commits = Vec::new();
             let mut copy = Vec::new();
             for (file_index, file) in set.files.iter().enumerate() {

@@ -122,6 +122,10 @@ pub(crate) struct ChangeSet {
     pub(crate) files: Vec<ChangedFile>,
     /// How many changed files the set has beyond those listed.
     pub(crate) more_files: usize,
+    /// What the set's diff was read from, hashed: the commits its ends name and each listed
+    /// working tree file's size and time. Two reads of a set that are equal, this with them,
+    /// show the same diff, so a read on the panel's own keeps the diffs and lines it has.
+    pub(crate) stamp: u64,
 }
 
 impl ChangeSet {
@@ -1083,16 +1087,142 @@ impl Needle {
     }
 }
 
-/// Runs the scan on a thread of its own and sends its sets to the client loop.
+/// Runs the scan on a thread of its own and sends its sets to the client loop, with the git
+/// files that tell when the repositories it read change, stamped before git is run, so a change
+/// made while it runs shows at the next look. A scan that panics says so, so the panel is never
+/// left waiting on it.
 pub(crate) fn spawn_scan(
     request: ChangesScanRequest,
     event_tx: tokio::sync::mpsc::Sender<ClientLoopEvent>,
 ) {
     std::thread::spawn(move || {
         let generation = request.generation;
-        let sets = scan(&request);
-        let _ = event_tx.blocking_send(ClientLoopEvent::ChangesScanned(generation, sets));
+        let read = std::panic::catch_unwind(|| {
+            let watch = watch_stamps(&request);
+            (scan(&request), watch)
+        });
+        let event = match read {
+            Ok((sets, watch)) => ClientLoopEvent::ChangesScanned(generation, sets, watch),
+            Err(_) => ClientLoopEvent::ChangesScanFailed(generation, "the read failed".into()),
+        };
+        let _ = event_tx.blocking_send(event);
     });
+}
+
+/// A git file's size, time and inode, none while it is missing: one that differs from before
+/// says the repository changed. Git writes its index and refs whole and renames them into
+/// place, so each write is a new inode and a new time.
+pub(crate) type FileStamp = Option<(Option<std::time::SystemTime>, u64, u64)>;
+
+/// The git files of a scan's repositories, each with its stamp.
+pub(crate) type GitWatch = Vec<(PathBuf, FileStamp)>;
+
+pub(crate) fn file_stamp(path: &Path) -> FileStamp {
+    let meta = std::fs::metadata(path).ok()?;
+    #[cfg(unix)]
+    let inode = std::os::unix::fs::MetadataExt::ino(&meta);
+    #[cfg(not(unix))]
+    let inode = 0;
+    Some((meta.modified().ok(), meta.len(), inode))
+}
+
+/// The git files a change to what a scan shows writes, found and stamped with no git process:
+/// for each errand, its branch's and its base's refs and the packed refs, and its copy's index
+/// and HEAD; for each folder's repository (the scan's, leaving out the errands' copies), its
+/// index, its HEAD and the branch HEAD names. An edit no `git add` has touched writes none of
+/// these: the panel's timer finds that.
+pub(crate) fn watch_paths(request: &ChangesScanRequest) -> Vec<PathBuf> {
+    fn refs(common: &Path, name: &str, paths: &mut Vec<PathBuf>) {
+        paths.push(common.join("refs/heads").join(name));
+        paths.push(common.join("refs/remotes").join(name));
+    }
+    fn worktree(info: &crate::workspace::GitWorktreeInfo, paths: &mut Vec<PathBuf>) {
+        paths.push(info.git_dir.join("index"));
+        let head = info.git_dir.join("HEAD");
+        if let Some(name) = std::fs::read_to_string(&head)
+            .ok()
+            .and_then(|text| text.trim().strip_prefix("ref: ").map(str::to_owned))
+        {
+            paths.push(info.git_common_dir.join(name));
+        }
+        paths.push(head);
+    }
+    fn common(info: &crate::workspace::GitWorktreeInfo, paths: &mut Vec<PathBuf>) {
+        paths.push(info.git_common_dir.join("packed-refs"));
+        paths.push(info.git_common_dir.join("reftable/tables.list"));
+    }
+    let mut paths = Vec::new();
+    for errand in &request.errands {
+        if let Some(info) = crate::workspace::git_worktree_info(&errand.repo) {
+            common(&info, &mut paths);
+            refs(&info.git_common_dir, &errand.branch, &mut paths);
+            refs(&info.git_common_dir, &errand.base, &mut paths);
+        }
+        if let Some(info) = errand
+            .copy
+            .as_deref()
+            .and_then(crate::workspace::git_worktree_info)
+        {
+            worktree(&info, &mut paths);
+        }
+    }
+    let exclude: Vec<PathBuf> = request
+        .exclude
+        .iter()
+        .map(|path| crate::worktree::canonical_or_original(path))
+        .collect();
+    let mut roots: Vec<PathBuf> = Vec::new();
+    for folder in &request.folders {
+        let Some(root) = crate::workspace::git_status_cache_key(folder) else {
+            continue;
+        };
+        if roots.contains(&root) || exclude.contains(&root) {
+            continue;
+        }
+        let Some(info) = crate::workspace::git_worktree_info(&root) else {
+            continue;
+        };
+        roots.push(root);
+        common(&info, &mut paths);
+        worktree(&info, &mut paths);
+    }
+    let mut seen = std::collections::HashSet::new();
+    paths.retain(|path| seen.insert(path.clone()));
+    paths
+}
+
+pub(crate) fn watch_stamps(request: &ChangesScanRequest) -> GitWatch {
+    watch_paths(request)
+        .into_iter()
+        .map(|path| {
+            let stamp = file_stamp(&path);
+            (path, stamp)
+        })
+        .collect()
+}
+
+/// Whether a git file of `watch` changed since it was stamped.
+pub(crate) fn watch_changed(watch: &GitWatch) -> bool {
+    watch.iter().any(|(path, stamp)| file_stamp(path) != *stamp)
+}
+
+/// A hash of what a set's diff is read from: `tips` (the commits its ends name) and each of
+/// `files`, read from the working tree at `root`, with its size and time.
+fn set_stamp<'a>(
+    tips: &[&str],
+    root: Option<&Path>,
+    files: impl Iterator<Item = &'a ChangedFile>,
+) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    tips.hash(&mut hasher);
+    if let Some(root) = root {
+        for file in files {
+            file.path.hash(&mut hasher);
+            file_stamp(&root.join(&file.path)).hash(&mut hasher);
+        }
+    }
+    hasher.finish()
 }
 
 /// Reads one file's diff on a thread of its own and sends it to the client loop.
@@ -1154,8 +1284,8 @@ fn errand_set(errand: &ErrandSource) -> Option<ChangeSet> {
         base: errand.base.clone(),
         branch: errand.branch.clone(),
     };
-    let (commits, mut files) = if errand.landed {
-        (0, Vec::new())
+    let (commits, mut files, mut tips) = if errand.landed {
+        (0, Vec::new(), Vec::new())
     } else {
         branch_files(errand, &source).unwrap_or_default()
     };
@@ -1165,10 +1295,13 @@ fn errand_set(errand: &ErrandSource) -> Option<ChangeSet> {
         .as_deref()
         .and_then(crate::workspace::git_status_cache_key)
         .and_then(|root| worktree_files(&root));
-    let copy_source = copy.as_ref().map(|(source, _)| source.clone());
-    for mut file in copy.map(|(_, files)| files).unwrap_or_default() {
-        file.uncommitted = true;
-        files.push(file);
+    let copy_source = copy.as_ref().map(|(source, _, _)| source.clone());
+    if let Some((_, copy_files, head)) = copy {
+        tips.push(head);
+        for mut file in copy_files {
+            file.uncommitted = true;
+            files.push(file);
+        }
     }
     let more_files = files.len().saturating_sub(MAX_FILES);
     files.truncate(MAX_FILES);
@@ -1178,6 +1311,16 @@ fn errand_set(errand: &ErrandSource) -> Option<ChangeSet> {
     if let Some(copy) = &copy_source {
         fill_untracked_counts(copy, &mut files);
     }
+    let copy_root = match &copy_source {
+        Some(ChangeSource::Worktree { root, .. }) => Some(root.as_path()),
+        _ => None,
+    };
+    let tips: Vec<&str> = tips.iter().map(String::as_str).collect();
+    let stamp = set_stamp(
+        &tips,
+        copy_root,
+        files.iter().filter(|file| file.uncommitted),
+    );
     let holding = dir_name(repo);
     let label = if commits == 0 {
         format!("{holding}: {}, uncommitted", errand.id)
@@ -1197,15 +1340,21 @@ fn errand_set(errand: &ErrandSource) -> Option<ChangeSet> {
         copy: copy_source,
         files,
         more_files,
+        stamp,
     })
 }
 
-/// How many commits a branch holds that its base does not, and the files they change; none
-/// when either end names no commit (a branch dropped since the listing was read).
-fn branch_files(errand: &ErrandSource, source: &ChangeSource) -> Option<(usize, Vec<ChangedFile>)> {
+/// How many commits a branch holds that its base does not, the files they change, and the
+/// commits its two ends name; none when either end names no commit (a branch dropped since the
+/// listing was read).
+fn branch_files(
+    errand: &ErrandSource,
+    source: &ChangeSource,
+) -> Option<(usize, Vec<ChangedFile>, Vec<String>)> {
     let repo = &errand.repo;
+    let mut tips = Vec::new();
     for name in [&errand.branch, &errand.base] {
-        git(
+        let tip = git(
             repo,
             &[
                 "rev-parse",
@@ -1215,6 +1364,7 @@ fn branch_files(errand: &ErrandSource, source: &ChangeSource) -> Option<(usize, 
             ],
         )
         .ok()?;
+        tips.push(String::from_utf8_lossy(&tip).trim().to_owned());
     }
     let commits = git(
         repo,
@@ -1234,14 +1384,15 @@ fn branch_files(errand: &ErrandSource, source: &ChangeSource) -> Option<(usize, 
     if files.is_empty() {
         return None;
     }
-    Some((commits, files))
+    Some((commits, files, tips))
 }
 
 fn folder_set(root: &Path) -> Option<ChangeSet> {
-    let (source, mut files) = worktree_files(root)?;
+    let (source, mut files, head) = worktree_files(root)?;
     let more_files = files.len().saturating_sub(MAX_FILES);
     files.truncate(MAX_FILES);
     fill_untracked_counts(&source, &mut files);
+    let stamp = set_stamp(&[&head], Some(root), files.iter());
     Some(ChangeSet {
         key: format!("folder:{}", root.display()),
         group: None,
@@ -1251,13 +1402,15 @@ fn folder_set(root: &Path) -> Option<ChangeSet> {
         copy: None,
         files,
         more_files,
+        stamp,
     })
 }
 
 /// A working tree's uncommitted edits against its HEAD, untracked files among them, sorted by
-/// path; none when it has none. Untracked files' line counts are left to
-/// `fill_untracked_counts`, so only those listed are read.
-fn worktree_files(root: &Path) -> Option<(ChangeSource, Vec<ChangedFile>)> {
+/// path, and the commit HEAD names (none before the first); none when it has no edit.
+/// Untracked files' line counts are left to `fill_untracked_counts`, so only those listed are
+/// read.
+fn worktree_files(root: &Path) -> Option<(ChangeSource, Vec<ChangedFile>, String)> {
     let porcelain = git_capped(
         root,
         &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
@@ -1269,10 +1422,12 @@ fn worktree_files(root: &Path) -> Option<(ChangeSource, Vec<ChangedFile>)> {
     if entries.is_empty() {
         return None;
     }
-    let head = git(root, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
+    let tip = git(root, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
         .ok()
         .map(|out| String::from_utf8_lossy(&out).trim().to_owned())
-        .filter(|head| !head.is_empty())
+        .filter(|head| !head.is_empty());
+    let head = tip
+        .as_ref()
         .map_or_else(|| EMPTY_TREE.to_owned(), |_| "HEAD".to_owned());
     let source = ChangeSource::Worktree {
         root: root.to_path_buf(),
@@ -1298,7 +1453,7 @@ fn worktree_files(root: &Path) -> Option<(ChangeSource, Vec<ChangedFile>)> {
         return None;
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
-    Some((source, files))
+    Some((source, files, tip.unwrap_or_default()))
 }
 
 /// Reads the line counts of the untracked files listed, each in the working tree of `source`
@@ -2128,6 +2283,77 @@ mod tests {
             .iter()
             .find(|file| file.path == path)
             .unwrap_or_else(|| panic!("{path} in {:?}", set.files))
+    }
+
+    #[test]
+    fn the_watch_names_each_repository_s_index_head_and_refs_and_tells_a_change() {
+        let base = fixture("watch");
+        let repo = repo(&base.0);
+        let copy = base.0.join("copy");
+        run(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                "-b",
+                "feat/x",
+                copy.to_str().unwrap(),
+            ],
+        );
+        let mut errand = errand(&repo, "feat/x");
+        errand.copy = Some(copy.clone());
+        let request = ChangesScanRequest {
+            generation: 1,
+            errands: vec![errand],
+            folders: vec![repo.join("src"), copy.clone()],
+            exclude: vec![copy.clone()],
+        };
+        let paths = watch_paths(&request);
+        let git = repo.join(".git");
+        for want in [
+            git.join("index"),
+            git.join("HEAD"),
+            git.join("refs/heads/main"),
+            git.join("refs/heads/feat/x"),
+            git.join("packed-refs"),
+            git.join("worktrees/copy/index"),
+            git.join("worktrees/copy/HEAD"),
+        ] {
+            let want = crate::worktree::canonical_or_original(want.parent().unwrap())
+                .join(want.file_name().unwrap());
+            assert!(paths.contains(&want), "{want:?} in {paths:?}");
+        }
+        let watch = watch_stamps(&request);
+        assert!(!watch_changed(&watch));
+        // An edit no `git add` touched writes no git file: the timer finds that.
+        write(&repo, "src/lib.rs", b"edited\n");
+        assert!(!watch_changed(&watch));
+        run(&repo, &["add", "src/lib.rs"]);
+        assert!(watch_changed(&watch), "the index");
+        let watch = watch_stamps(&request);
+        run(&copy, &["commit", "--quiet", "--allow-empty", "-m", "work"]);
+        assert!(watch_changed(&watch), "the errand's branch");
+    }
+
+    #[test]
+    fn a_set_s_stamp_changes_with_an_edit_its_counts_do_not_show() {
+        let base = fixture("stamp");
+        let repo = repo(&base.0);
+        write(&repo, "src/lib.rs", b"one\nTWO\nthree\n");
+        let request = ChangesScanRequest {
+            generation: 1,
+            folders: vec![repo.clone()],
+            ..ChangesScanRequest::default()
+        };
+        let first = scan(&request);
+        assert_eq!(scan(&request), first, "read again, the same");
+        // The same counts (+1 -1), another line: the stamp tells it.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        write(&repo, "src/lib.rs", b"one\ntwo\nTHREE\n");
+        let second = scan(&request);
+        assert_eq!(second[0].files, first[0].files);
+        assert_ne!(second[0].stamp, first[0].stamp);
     }
 
     #[test]

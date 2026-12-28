@@ -322,6 +322,7 @@ pub struct Config {
     pub experimental: ExperimentalConfig,
     pub remote: RemoteConfig,
     pub reeve: ReeveConfig,
+    pub changes: ChangesConfig,
 }
 
 #[derive(Debug)]
@@ -1076,6 +1077,24 @@ impl Default for ReeveConfig {
             listing_interval_ms: 1000,
             listing_timeout_ms: 5000,
             alert_focused_reply: true,
+        }
+    }
+}
+
+/// hall: the Changes panel.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct ChangesConfig {
+    /// While the Changes panel shows, how often it reads git again on its own, in milliseconds,
+    /// for edits that change no git file (a commit, a `git add` or a checkout reads again within
+    /// a second). 0 turns the timer off. Default: 10000.
+    pub refresh_interval_ms: u64,
+}
+
+impl Default for ChangesConfig {
+    fn default() -> Self {
+        Self {
+            refresh_interval_ms: 10_000,
         }
     }
 }
