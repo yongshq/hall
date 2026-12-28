@@ -453,3 +453,16 @@ The agents list scrolls the highlighted agent's row, name and subtitle, fully in
 | `src/client/shell/sidebar.rs`, `src/client/shell/endpoint_sidebar.rs` | Pass the anchor to the agents list. |
 | `src/client/shell/actions.rs` | Next and previous agent no longer scroll the list ahead of the focus change (the target to the top, and not at all while the reeve tree showed its pane); the list scrolls itself once the focus lands. |
 | `src/client/shell/tests/agents_worktrees_notifications.rs` | Tests that a highlighted row below the fold comes into view at the list's bottom, one above it at the top, one in view does not move, with and without a row gap, in rows of one line and of two (a name over a subtitle, the whole row in view), over two workspaces; that a wheel scroll is kept over later frames until the highlight changes or an agent is added; that a shorter list keeps the highlighted row; that next agent leaves the scroll to the list; that a highlighted row at the list's bottom stays whole in view when it, or every row, gains a second line; that a priority sort moving the highlighted row below the fold brings it into view; that a wheel scroll is kept while rows below the highlighted one change status and height; that a reorder which moves the highlighted row to another index at the same line offset brings it into view. Herdr's stable-hits test expects its shorter list to show the highlighted row, and scrolls the wheel up from it. |
+
+## j and k walk the reeve tree (2026-12-28)
+
+In navigate mode (`prefix+w`), `j` and `k` walk the reeve tree beside `↓` and `↑`; focusing the pane below or above moves from `j`/`k` to `ctrl+j`/`ctrl+k`, since `shift+j`/`shift+k` already reach `swap_pane_down`/`up` there.
+
+| File | Change |
+|---|---|
+| `src/config/model.rs` | Defaults: `navigate_workspace_up` `["up", "k"]`, `navigate_workspace_down` `["down", "j"]`, `navigate_pane_down` `ctrl+j`, `navigate_pane_up` `ctrl+k`; their doc comments. |
+| `src/main.rs` | The default config text's navigate keys. |
+| `src/config/keybinds.rs` | Tests of the new defaults, a user's `j`/`k` pane keys taking them from the walk without a diagnostic, and a user walk key leaving the other defaults alone. |
+| `src/input/keybind_help.rs` | The navigation rows join one action's keys with commas (`up, k / down, j`). |
+| `docs/next/website/src/data/config-reference.json` | The four navigate defaults. |
+| `docs/next/website/src/content/docs/keyboard.mdx` | The navigate mode keys, after the workspaces table. |

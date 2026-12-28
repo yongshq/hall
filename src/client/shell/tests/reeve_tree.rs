@@ -295,7 +295,7 @@ fn the_key_help_line_is_the_bottom_row() {
     let frame = compose(&mut state);
     assert_eq!(
         self::rows(&frame).last().expect("bottom row").trim_end(),
-        " ↑/↓ move  enter show  esc back"
+        " ↑,k/↓,j move  enter show  esc back"
     );
 }
 
@@ -808,6 +808,69 @@ fn keys_walk_the_tree_and_picking_a_hand_shows_its_pane() {
                 crate::api::schema::Method::PaneFocus(target) if target.pane_id == "p_b1"
             )
     ));
+}
+
+#[test]
+fn j_and_k_walk_the_tree_as_the_arrows_do_and_ctrl_j_ctrl_k_move_pane_focus() {
+    use crate::api::schema::{Method, PaneDirection};
+
+    let mut state = reeve_state(listing());
+    compose(&mut state);
+    state.handle_input_bytes(b"\x02w");
+    let start = Some(ReeveTreeKey::Reeve("ansel".into()));
+    let next = Some(ReeveTreeKey::Hand("ansel-fix".into()));
+    assert_eq!(state.navigate_reeve_key, start);
+
+    // j and k, plain and in the kitty keyboard protocol, step as ↓ and ↑ do.
+    for (down, up) in [
+        (b"j".as_slice(), b"k".as_slice()),
+        (b"\x1b[106u", b"\x1b[107u"),
+        (b"\x1b[B", b"\x1b[A"),
+    ] {
+        let moved = state.handle_input_bytes(down);
+        assert!(moved.actions.is_empty());
+        assert_eq!(state.navigate_reeve_key, next);
+        state.handle_input_bytes(up);
+        assert_eq!(state.navigate_reeve_key, start);
+    }
+    // And k from the top wraps to the end, as ↑ does.
+    state.handle_input_bytes(b"k");
+    assert_eq!(
+        state.navigate_reeve_key,
+        Some(ReeveTreeKey::Workspace("ws_p".into()))
+    );
+    state.handle_input_bytes(b"j");
+    assert_eq!(state.navigate_reeve_key, start);
+
+    // ctrl+j and ctrl+k (legacy LF and VT, and kitty) move pane focus and stay in the walk.
+    for (bytes, expected) in [
+        (b"\x0a".as_slice(), PaneDirection::Down),
+        (b"\x0b", PaneDirection::Up),
+        (b"\x1b[106;5u", PaneDirection::Down),
+        (b"\x1b[107;5u", PaneDirection::Up),
+        (b"h", PaneDirection::Left),
+        (b"l", PaneDirection::Right),
+        (b"\x1b[D", PaneDirection::Left),
+        (b"\x1b[C", PaneDirection::Right),
+    ] {
+        let focus = state.handle_input_bytes(bytes);
+        assert!(
+            matches!(
+                picked_method(&focus),
+                Some(Method::PaneFocusDirection(params)) if params.direction == expected
+            ),
+            "{bytes:?} focuses the pane {expected:?}"
+        );
+        assert_eq!(state.mode, ClientShellMode::Navigate);
+    }
+
+    // shift+j still reaches swap_pane_down (prefix+shift+j) and leaves the walk, as before.
+    let swap = state.handle_input_bytes(b"J");
+    assert!(matches!(
+        picked_method(&swap),
+        Some(Method::PaneSwap(params)) if params.direction == Some(PaneDirection::Down)
+    ));
+    assert_eq!(state.mode, ClientShellMode::Terminal);
 }
 
 #[test]

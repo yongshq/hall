@@ -361,15 +361,15 @@ pub struct KeysConfig {
     /// Show and focus the Changes panel, or hide it when it has the keys.
     /// Default: ["ctrl+shift+g", "prefix+d"]
     pub changes: BindingConfig,
-    /// Move workspace selection up in navigate mode. Default: "up".
+    /// Move workspace selection up in navigate mode. Default: ["up", "k"].
     pub navigate_workspace_up: BindingConfig,
-    /// Move workspace selection down in navigate mode. Default: "down".
+    /// Move workspace selection down in navigate mode. Default: ["down", "j"].
     pub navigate_workspace_down: BindingConfig,
     /// Focus the pane to the left in navigate mode. Default: "h". Left arrow is always an alias.
     pub navigate_pane_left: BindingConfig,
-    /// Focus the pane below in navigate mode. Default: "j".
+    /// Focus the pane below in navigate mode. Default: "ctrl+j".
     pub navigate_pane_down: BindingConfig,
-    /// Focus the pane above in navigate mode. Default: "k".
+    /// Focus the pane above in navigate mode. Default: "ctrl+k".
     pub navigate_pane_up: BindingConfig,
     /// Focus the pane to the right in navigate mode. Default: "l". Right arrow is always an alias.
     pub navigate_pane_right: BindingConfig,
@@ -1188,11 +1188,13 @@ impl Default for KeysConfig {
             ]),
             // hall: the Changes panel, a read-only pull request view of the work in this hall.
             changes: BindingConfig::Many(vec!["ctrl+shift+g".into(), "prefix+d".into()]),
-            navigate_workspace_up: BindingConfig::one("up"),
-            navigate_workspace_down: BindingConfig::one("down"),
+            // hall: j and k walk the reeve tree as the arrows do; pane focus moves to
+            // ctrl+j and ctrl+k (shift+j and shift+k already reach swap_pane_down/up here).
+            navigate_workspace_up: BindingConfig::Many(vec!["up".into(), "k".into()]),
+            navigate_workspace_down: BindingConfig::Many(vec!["down".into(), "j".into()]),
             navigate_pane_left: BindingConfig::one("h"),
-            navigate_pane_down: BindingConfig::one("j"),
-            navigate_pane_up: BindingConfig::one("k"),
+            navigate_pane_down: BindingConfig::one("ctrl+j"),
+            navigate_pane_up: BindingConfig::one("ctrl+k"),
             navigate_pane_right: BindingConfig::one("l"),
             detach: BindingConfig::one("prefix+q"),
             reload_config: BindingConfig::one("prefix+shift+r"),

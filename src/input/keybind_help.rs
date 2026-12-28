@@ -31,6 +31,17 @@ fn binding_label(bindings: &ActionKeybinds) -> String {
     bindings.label().unwrap_or_else(|| "unset".to_owned())
 }
 
+// hall: one navigate action's keys joined by commas, so `up, k / down, j` reads as two
+// actions with two keys each, where the plain label would read as four.
+fn navigate_label(bindings: &ActionKeybinds) -> String {
+    let labels = bindings.labels();
+    if labels.is_empty() {
+        "unset".to_owned()
+    } else {
+        labels.join(", ")
+    }
+}
+
 // hall: direct keys that differ only in their first modifier share one entry, so the
 // default `cmd+shift+a` and `ctrl+shift+a` read `cmd|ctrl+shift+a` and the row stays short.
 fn merged_modifier_label(bindings: &ActionKeybinds) -> String {
@@ -137,18 +148,18 @@ pub(crate) fn keybind_help_groups(
                 entry(
                     format!(
                         "{} / {}",
-                        binding_label(&keybinds.navigate.workspace_up),
-                        binding_label(&keybinds.navigate.workspace_down)
+                        navigate_label(&keybinds.navigate.workspace_up),
+                        navigate_label(&keybinds.navigate.workspace_down)
                     ),
                     "workspace list",
                 ),
                 entry(
                     format!(
                         "{} / {} / {} / {} / left / right",
-                        binding_label(&keybinds.navigate.pane_left),
-                        binding_label(&keybinds.navigate.pane_down),
-                        binding_label(&keybinds.navigate.pane_up),
-                        binding_label(&keybinds.navigate.pane_right)
+                        navigate_label(&keybinds.navigate.pane_left),
+                        navigate_label(&keybinds.navigate.pane_down),
+                        navigate_label(&keybinds.navigate.pane_up),
+                        navigate_label(&keybinds.navigate.pane_right)
                     ),
                     "move focus",
                 ),

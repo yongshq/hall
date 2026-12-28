@@ -2272,6 +2272,108 @@ navigate_pane_down = "j"
             .matches_direct_key(&TerminalKey::new(KeyCode::Char('j'), KeyModifiers::empty())));
     }
 
+    // hall: j and k walk the reeve tree beside the arrows; pane focus is on ctrl+j and ctrl+k.
+    #[test]
+    fn navigate_defaults_walk_on_j_and_k_and_focus_panes_on_ctrl_j_and_ctrl_k() {
+        let config = Config::default();
+        let keybinds = config.keybinds();
+        let key = |code, modifiers| TerminalKey::new(code, modifiers);
+        let plain = KeyModifiers::empty();
+        let navigate = &keybinds.navigate;
+
+        assert!(navigate
+            .workspace_down
+            .matches_direct_key(&key(KeyCode::Down, plain)));
+        assert!(navigate
+            .workspace_down
+            .matches_direct_key(&key(KeyCode::Char('j'), plain)));
+        assert!(navigate
+            .workspace_up
+            .matches_direct_key(&key(KeyCode::Up, plain)));
+        assert!(navigate
+            .workspace_up
+            .matches_direct_key(&key(KeyCode::Char('k'), plain)));
+
+        let ctrl = KeyModifiers::CONTROL;
+        assert!(navigate
+            .pane_down
+            .matches_direct_key(&key(KeyCode::Char('j'), ctrl)));
+        assert!(!navigate
+            .pane_down
+            .matches_direct_key(&key(KeyCode::Char('j'), plain)));
+        assert!(navigate
+            .pane_up
+            .matches_direct_key(&key(KeyCode::Char('k'), ctrl)));
+        assert!(!navigate
+            .pane_up
+            .matches_direct_key(&key(KeyCode::Char('k'), plain)));
+        assert!(navigate
+            .pane_left
+            .matches_direct_key(&key(KeyCode::Char('h'), plain)));
+        assert!(navigate
+            .pane_right
+            .matches_direct_key(&key(KeyCode::Char('l'), plain)));
+
+        assert!(!config
+            .collect_diagnostics()
+            .iter()
+            .any(|diag| diag.contains("navigate")));
+    }
+
+    #[test]
+    fn a_user_pane_key_on_j_or_k_takes_it_from_the_default_walk_quietly() {
+        let config: Config = toml::from_str(
+            r#"
+[keys]
+navigate_pane_down = "j"
+navigate_pane_up = "k"
+"#,
+        )
+        .unwrap();
+        let keybinds = config.keybinds();
+        let plain = KeyModifiers::empty();
+        let navigate = &keybinds.navigate;
+
+        assert!(navigate
+            .pane_down
+            .matches_direct_key(&TerminalKey::new(KeyCode::Char('j'), plain)));
+        assert!(navigate
+            .pane_up
+            .matches_direct_key(&TerminalKey::new(KeyCode::Char('k'), plain)));
+        assert_eq!(navigate.workspace_down.labels(), vec!["down".to_owned()]);
+        assert_eq!(navigate.workspace_up.labels(), vec!["up".to_owned()]);
+        // The user's key wins over a default without a diagnostic, as for every other key.
+        assert!(!config
+            .collect_diagnostics()
+            .iter()
+            .any(|diag| diag.contains("navigate")));
+    }
+
+    #[test]
+    fn a_user_walk_key_leaves_the_other_navigate_defaults_alone() {
+        let config: Config = toml::from_str(
+            r#"
+[keys]
+navigate_workspace_down = "n"
+"#,
+        )
+        .unwrap();
+        let keybinds = config.keybinds();
+        let navigate = &keybinds.navigate;
+
+        assert_eq!(navigate.workspace_down.labels(), vec!["n".to_owned()]);
+        assert_eq!(
+            navigate.workspace_up.labels(),
+            vec!["up".to_owned(), "k".to_owned()]
+        );
+        assert_eq!(navigate.pane_down.labels(), vec!["ctrl+j".to_owned()]);
+        assert_eq!(navigate.pane_up.labels(), vec!["ctrl+k".to_owned()]);
+        assert!(!config
+            .collect_diagnostics()
+            .iter()
+            .any(|diag| diag.contains("navigate")));
+    }
+
     #[test]
     fn navigate_bindings_reject_prefix_syntax_and_prefix_key() {
         let config: Config = toml::from_str(

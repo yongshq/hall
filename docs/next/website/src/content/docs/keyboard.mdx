@@ -67,6 +67,8 @@ Workspaces and session:
 | Changes panel | `ctrl+shift+g`, `prefix+d` |
 | Toggle sidebar | `prefix+b` |
 
+Workspace navigation (`prefix+w`) walks the reeve tree: `↑`/`↓` or `k`/`j` move up and down it, `enter` shows the selected item, `1`..`9` pick by number, and `esc` leaves. In it, `h`/`l` and `←`/`→` focus the pane to the left or right, and `ctrl+j`/`ctrl+k` the pane below or above. The `navigate_workspace_*` and `navigate_pane_*` keys rebind them.
+
 Quick switch works like a browser's tab search. `cmd+shift+a` or `ctrl+shift+a` opens the goto picker already searching, with the pane you were in before this one highlighted: type to filter, Enter to go, Esc to close without changing anything. Press the key again while it is open to go to the highlighted row, so the key twice jumps to your last pane, and twice more jumps back. Hall takes these keys itself, before the pane sees them, from a pane, the reeve tree or the picker, so no terminal config is needed. `prefix+a` does the same.
 
 `cmd+shift+a` and `ctrl+shift+a` need a terminal that speaks the enhanced key mode (the kitty keyboard protocol), which hall turns on when it starts: Ghostty, kitty, WezTerm with `enable_kitty_keyboard = true`, and iTerm2 with "Report keys using CSI u" on. A terminal without it, such as macOS Terminal.app, sends `ctrl+shift+a` as plain `ctrl+a` and keeps Cmd keys to itself, so there only `prefix+a` opens quick switch, and `ctrl+a` reaches the pane as always. A key the terminal binds for itself never reaches hall either:
