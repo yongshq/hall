@@ -1172,6 +1172,118 @@ fn a_long_diff_line_wraps_onto_rows_with_a_blank_gutter_and_scrolls_by_rows() {
     assert_eq!(changes_of(&state).diff_scroll, 0);
 }
 
+/// The panel opened on `sets()` with a long diff for its first file, drawn once so the
+/// preview's height is known; returns it with half that page, as `d` and `u` scroll it.
+fn half_page_ready() -> (ClientShellState, usize) {
+    let (mut state, generation) = opened_with(sets());
+    state.receive_changes_diff(
+        generation,
+        "errand:ansel-fix",
+        "src/lib.rs",
+        false,
+        long_diff(80, false),
+    );
+    frame_at(&mut state, WIDE);
+    let page = state.hits.changes_diff_height.saturating_sub(1).max(1);
+    let half = page / 2 + 1;
+    assert!(
+        state.hits.changes_diff_max_scroll >= 3 * half,
+        "the diff is long enough to scroll"
+    );
+    (state, half)
+}
+
+#[test]
+fn d_and_u_scroll_the_preview_half_a_page_from_the_list_and_the_preview() {
+    let (mut state, half) = half_page_ready();
+    assert_eq!(changes_of(&state).focus, ChangesFocus::List);
+    let file = selected(&state);
+    // From the list: the preview scrolls, the selection and the focus stay.
+    press(&mut state, b"d");
+    assert_eq!(changes_of(&state).diff_scroll, half);
+    press(&mut state, b"d");
+    assert_eq!(changes_of(&state).diff_scroll, 2 * half);
+    press(&mut state, b"u");
+    assert_eq!(changes_of(&state).diff_scroll, half);
+    press(&mut state, b"u");
+    press(&mut state, b"u");
+    assert_eq!(changes_of(&state).diff_scroll, 0, "u stops at the top");
+    assert_eq!(selected(&state), file);
+    assert_eq!(changes_of(&state).focus, ChangesFocus::List);
+    // ctrl+d and ctrl+u still do the same.
+    press(&mut state, b"\x04");
+    assert_eq!(changes_of(&state).diff_scroll, half);
+    press(&mut state, b"\x15");
+    assert_eq!(changes_of(&state).diff_scroll, 0);
+
+    // Inside the file: the same, the preview keeping the keys.
+    press(&mut state, b"\r");
+    assert_eq!(changes_of(&state).focus, ChangesFocus::Preview);
+    press(&mut state, b"d");
+    press(&mut state, b"d");
+    assert_eq!(changes_of(&state).diff_scroll, 2 * half);
+    press(&mut state, b"u");
+    assert_eq!(changes_of(&state).diff_scroll, half);
+    press(&mut state, b"\x04");
+    assert_eq!(changes_of(&state).diff_scroll, 2 * half);
+    press(&mut state, b"\x15");
+    press(&mut state, b"\x15");
+    assert_eq!(changes_of(&state).diff_scroll, 0);
+    // d stops at the bottom, as ctrl+d does.
+    for _ in 0..200 {
+        press(&mut state, b"d");
+    }
+    assert_eq!(
+        changes_of(&state).diff_scroll,
+        state.hits.changes_diff_max_scroll
+    );
+    assert_eq!(changes_of(&state).focus, ChangesFocus::Preview);
+    assert_eq!(selected(&state), file);
+
+    // The list's footer names d/u where it has the room, as it named ctrl+d/ctrl+u.
+    press(&mut state, b"\x1b");
+    state.config.changes_width = 80;
+    let screen = screen_at(&mut state, (240, 40));
+    assert!(
+        screen.contains(" j/k file · enter diff · / search · d/u scroll · r refresh · esc back"),
+        "{screen}"
+    );
+}
+
+#[test]
+fn d_and_u_are_typed_into_the_query_and_scroll_under_a_filter() {
+    let (mut state, half) = half_page_ready();
+    // While the query line has the keys, d and u are text.
+    press(&mut state, b"/");
+    assert!(changes_of(&state).search.editing);
+    typed(&mut state, "du");
+    assert_eq!(changes_of(&state).search.query, "du");
+    assert!(changes_of(&state).search.editing);
+    assert_eq!(changes_of(&state).diff_scroll, 0);
+    // ctrl+u there still clears the query.
+    press(&mut state, b"\x15");
+    assert!(changes_of(&state).search.query.is_empty());
+
+    // Under a kept filter, d and u scroll as they do without one.
+    typed(&mut state, "ends");
+    press(&mut state, b"\r");
+    assert!(changes_of(&state).filtering());
+    assert_eq!(changes_of(&state).focus, ChangesFocus::List);
+    frame_at(&mut state, WIDE);
+    let scroll = changes_of(&state).diff_scroll;
+    press(&mut state, b"d");
+    assert_eq!(changes_of(&state).diff_scroll, scroll + half);
+    press(&mut state, b"u");
+    assert_eq!(changes_of(&state).diff_scroll, scroll);
+    press(&mut state, b"\r");
+    assert_eq!(changes_of(&state).focus, ChangesFocus::Preview);
+    press(&mut state, b"d");
+    assert_eq!(changes_of(&state).diff_scroll, scroll + half);
+    press(&mut state, b"u");
+    assert_eq!(changes_of(&state).diff_scroll, scroll);
+    assert_eq!(changes_of(&state).search.query, "ends");
+}
+
 /// A frame at the bottom of a diff at the cap: 20000 lines of 200 characters in a preview 60
 /// wide. Run it in release:
 /// `cargo test --release --bin hall changes_frame_at_the_bottom_of_a_capped_diff -- --ignored --nocapture`.

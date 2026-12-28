@@ -76,7 +76,7 @@ pub(crate) fn render_changes_panel(
             " esc back",
         ],
         ChangesFocus::List => &[
-            " j/k file · enter diff · / search · ^d/^u scroll · r refresh · esc back",
+            " j/k file · enter diff · / search · d/u scroll · r refresh · esc back",
             " j/k file · enter diff · / search · r · esc back",
             " j/k · enter diff · / search · esc back",
             " j/k · enter diff · esc back",

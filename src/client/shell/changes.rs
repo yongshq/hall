@@ -1137,11 +1137,13 @@ impl ClientShellState {
             KeyCode::Esc if preview => self.set_changes_focus(ChangesFocus::List, outcome),
             KeyCode::Esc => self.unfocus_changes(true, outcome),
             KeyCode::Char('r') if !control => self.start_changes_scan(outcome),
-            KeyCode::Char('d') if control => {
+            // `d` and `u`, with ctrl or without, as in vim: half a page, from the list or the
+            // preview.
+            KeyCode::Char('d') => {
                 let page = self.changes_page();
                 self.scroll_changes_diff(page / 2 + 1, outcome);
             }
-            KeyCode::Char('u') if control => {
+            KeyCode::Char('u') => {
                 let page = self.changes_page();
                 self.scroll_changes_diff(-(page / 2 + 1), outcome);
             }

@@ -411,3 +411,14 @@ The Changes panel shows when it has the keys: its title a pill like the active t
 |---|---|
 | `src/client/shell/tests/popup_focus_projection.rs` | Tests that a pane patch beside an unfocused panel takes the fast path and leaves the panel's plain title and dim edge as composed. |
 | `docs/next/website/src/content/docs/keyboard.mdx` | While the panel has the keys its title is a pill and its left edge the accent; without them, plain and dim. |
+
+## Changes panel d and u (2026-12-28)
+
+Plain `d` and `u` in the Changes panel scroll the preview half a page down and up, as `ctrl+d` and `ctrl+u` do, from the list and from the preview, filtered or not; in the query line they are typed.
+
+| File | Change |
+|---|---|
+| `src/client/shell/changes.rs` | `d` and `u`, with ctrl or without, scroll the preview half a page. |
+| `src/client/shell/changes_render.rs` | The list's footer names `d/u` where it named `^d/^u`. |
+| `src/client/shell/tests/changes.rs` | Tests `d` and `u` from the list and the preview, filtered, typed into the query, and that `ctrl+d` and `ctrl+u` still scroll. |
+| `docs/next/website/src/content/docs/keyboard.mdx` | `d`/`u` beside `ctrl+d`/`ctrl+u` in the list and the preview; the query line types them. |
