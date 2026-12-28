@@ -438,3 +438,18 @@ Plain `d` and `u` in the Changes panel scroll the preview half a page down and u
 | `src/main.rs` | The default config text lists the two keys. |
 | `docs/next/website/src/data/config-reference.json` | The two keys. |
 | `docs/next/website/src/content/docs/keyboard.mdx` | Their row in the tabs table, the order they walk, and that an indexed `prefix+shift+1..9` keeps its 9 over `prefix+(`. |
+
+## Agents list follows the highlighted agent (2026-12-28)
+
+The agents list scrolls the highlighted agent's row, name and subtitle, fully into view, by as little as it takes, whenever the highlight moves (any cause: a key, the quick switch, the reeve tree, the mouse), a row comes or goes, or the list's height changes. A row already in view does not move, and a wheel or scrollbar scroll stays where it is put until one of those changes.
+
+| File | Change |
+|---|---|
+| `src/client/shell/agent_sidebar.rs` | `AgentRevealAnchor`, what the list last scrolled to show (the highlighted pane, the row count, the list's height); `render_agent_list` scrolls the highlighted row into view with `list_scroll_start_to_reveal`, as the spaces section does, when the anchor changes. |
+| `src/client/shell/endpoint_agents.rs` | The machines' agents list passes its anchor and highlighted row the same way. |
+| `src/client/shell/state.rs` | `agent_reveal_anchor` on the shell, cleared with the agents scroll when the endpoint changes. |
+| `src/client/shell/render.rs` | `ShellRenderState` carries the anchor. |
+| `src/client/shell/composition.rs` | Passes the anchor to both sidebars. |
+| `src/client/shell/sidebar.rs`, `src/client/shell/endpoint_sidebar.rs` | Pass the anchor to the agents list. |
+| `src/client/shell/actions.rs` | Next and previous agent no longer scroll the list ahead of the focus change (the target to the top, and not at all while the reeve tree showed its pane); the list scrolls itself once the focus lands. |
+| `src/client/shell/tests/agents_worktrees_notifications.rs` | Tests that a highlighted row below the fold comes into view at the list's bottom, one above it at the top, one in view does not move, with and without a row gap, in rows of one line and of two (a name over a subtitle, the whole row in view), over two workspaces; that a wheel scroll is kept over later frames until the highlight changes or an agent is added; that a shorter list keeps the highlighted row; that next agent leaves the scroll to the list. Herdr's stable-hits test expects its shorter list to show the highlighted row, and scrolls the wheel up from it. |

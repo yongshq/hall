@@ -50,6 +50,7 @@ pub(super) fn render_expanded(
     active_endpoint_id: &ClientEndpointId,
     config: &ClientShellConfig,
     agent_scroll: &mut usize,
+    reveal_anchor: &mut Option<super::agent_sidebar::AgentRevealAnchor>,
     hits: &mut ShellHitMap,
 ) {
     if !super::agent_sidebar::render_agent_panel_header(
@@ -69,8 +70,10 @@ pub(super) fn render_expanded(
         agent_view_label.map(|_| " no matching agents"),
         config,
         agent_scroll,
+        reveal_anchor,
         hits,
         |row| row.agent.rows.len(),
+        |row| row.agent.focused.then_some(row.agent.pane_id.as_str()),
         |buffer, rect, row, hits| {
             super::agent_sidebar::render_agent_row(buffer, rect, &row.agent, config);
             if row.stale {

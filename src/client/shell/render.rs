@@ -220,6 +220,8 @@ pub(super) struct ShellRenderState<'a> {
     pub(super) collapsed_groups: &'a HashSet<String>,
     pub(super) workspace_scroll: &'a mut usize,
     pub(super) agent_scroll: &'a mut usize,
+    /// hall: when the agents list last scrolled its highlighted row into view.
+    pub(super) agent_reveal_anchor: &'a mut Option<super::agent_sidebar::AgentRevealAnchor>,
     pub(super) tab_scroll: &'a mut usize,
     pub(super) reveal_focused_workspace: &'a mut bool,
     pub(super) reveal_focused_tab: &'a mut bool,

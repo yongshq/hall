@@ -17,6 +17,16 @@ pub(super) struct AgentRow {
     pub(super) rows: Vec<Vec<crate::ui::ResolvedToken>>,
 }
 
+/// hall: what the agents list last scrolled to show: the highlighted row's pane, the number of
+/// rows and the list's height. The list scrolls the highlighted row into view only when one of
+/// them changes, so a wheel or scrollbar scroll stays where it is put until then.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct AgentRevealAnchor {
+    pane_id: String,
+    rows: usize,
+    body_height: u16,
+}
+
 pub(super) fn ordered_agent_pane_ids(
     snapshot: &ClientShellSnapshot,
     sort: crate::config::AgentPanelSortConfig,
@@ -55,6 +65,7 @@ pub(super) fn render_agent_panel(
     snapshot: &ClientShellSnapshot,
     config: &ClientShellConfig,
     agent_scroll: &mut usize,
+    reveal_anchor: &mut Option<AgentRevealAnchor>,
     hits: &mut ShellHitMap,
 ) {
     if !render_agent_panel_header(
@@ -78,8 +89,10 @@ pub(super) fn render_agent_panel(
             .map(|_| " no matching agents"),
         config,
         agent_scroll,
+        reveal_anchor,
         hits,
         |row| row.rows.len(),
+        |row| row.focused.then_some(row.pane_id.as_str()),
         |buffer, rect, row, hits| {
             hits.agents.push((rect, row.pane_id.clone()));
             render_agent_row(buffer, rect, row, config);
@@ -158,8 +171,10 @@ pub(super) fn render_agent_list<T>(
     empty_message: Option<&str>,
     config: &ClientShellConfig,
     agent_scroll: &mut usize,
+    reveal_anchor: &mut Option<AgentRevealAnchor>,
     hits: &mut ShellHitMap,
     row_lines: impl Fn(&T) -> usize,
+    focused_pane: impl Fn(&T) -> Option<&str>,
     mut render_row: impl FnMut(&mut Buffer, Rect, &T, &mut ShellHitMap),
 ) {
     let body = Rect::new(
@@ -171,6 +186,7 @@ pub(super) fn render_agent_list<T>(
     hits.agent_body = body;
     if body.is_empty() || rows.is_empty() {
         *agent_scroll = 0;
+        *reveal_anchor = None;
         if let Some(message) = empty_message.filter(|_| !body.is_empty()) {
             put_text(
                 buffer,
@@ -201,6 +217,29 @@ pub(super) fn render_agent_list<T>(
             }
         })
         .collect::<Vec<_>>();
+    // hall: the highlighted row, name and subtitle, is scrolled fully into view, by as little as
+    // it takes, when it changes, when a row comes or goes, or when the list's height changes.
+    let focused = rows
+        .iter()
+        .enumerate()
+        .find_map(|(index, row)| focused_pane(row).map(|pane_id| (index, pane_id)));
+    let anchor = focused.map(|(_, pane_id)| AgentRevealAnchor {
+        pane_id: pane_id.to_owned(),
+        rows: rows.len(),
+        body_height: body.height,
+    });
+    if anchor != *reveal_anchor {
+        if let Some((target, _)) = focused {
+            *agent_scroll = super::scroll::list_scroll_start_to_reveal(
+                &row_heights,
+                &gaps,
+                body.height,
+                *agent_scroll,
+                target,
+            );
+        }
+        *reveal_anchor = anchor;
+    }
     let metrics =
         super::scroll::list_scroll_metrics(&row_heights, &gaps, body.height, *agent_scroll);
     hits.agent_max_scroll = metrics.max_offset_from_bottom;

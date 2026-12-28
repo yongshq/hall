@@ -605,6 +605,8 @@ fn agent_sidebar_honors_priority_symbols_tokens_and_stable_hits() {
         crate::api::schema::Method::PaneFocus(target) if target.pane_id == "pane_2"
     ));
 
+    // hall: the shorter list scrolls to keep the highlighted row (pane_1) in view; the wheel
+    // still scrolls it back, and the scroll is kept.
     state.compose(106, 10).expect("short agent sidebar frame");
     assert_eq!(
         state
@@ -612,11 +614,11 @@ fn agent_sidebar_honors_priority_symbols_tokens_and_stable_hits() {
             .agents
             .first()
             .map(|(_, pane_id)| pane_id.as_str()),
-        Some("pane_2")
+        Some("pane_1")
     );
     let body = state.hits.agent_body;
     state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
-        kind: MouseEventKind::ScrollDown,
+        kind: MouseEventKind::ScrollUp,
         column: body.x,
         row: body.y,
         modifiers: KeyModifiers::empty(),
@@ -630,7 +632,7 @@ fn agent_sidebar_honors_priority_symbols_tokens_and_stable_hits() {
             .agents
             .first()
             .map(|(_, pane_id)| pane_id.as_str()),
-        Some("pane_1")
+        Some("pane_2")
     );
 
     state.sidebar_collapsed = true;
@@ -1355,4 +1357,219 @@ fn semantic_notifications_use_client_policy_and_stable_navigation_targets() {
     assert!(repaint);
     assert!(state.visible_notification.is_none());
     assert_eq!(state.pending_notifications.len(), 1);
+}
+
+/// hall: a snapshot with `count` agents, the one at `focused` highlighted, spread over two
+/// workspaces so the grouped list is not one block.
+fn agent_list_snapshot(count: usize, focused: Option<usize>) -> ClientShellSnapshot {
+    let mut projected = snapshot();
+    let mut second = projected.workspaces[0].clone();
+    second.workspace_id = "ws_2".into();
+    second.number = 2;
+    second.label = "second".into();
+    second.focused = false;
+    projected.workspaces.push(second);
+    for index in 0..count {
+        projected.agents.push(ClientShellAgent {
+            pane_id: format!("agent-pane-{index}"),
+            workspace_id: if index < count / 2 { "ws_1" } else { "ws_2" }.into(),
+            tab_id: "tab_1".into(),
+            name: Some(format!("agent-{index}")),
+            display_agent: None,
+            agent: Some("codex".into()),
+            title: None,
+            terminal_title: None,
+            terminal_title_stripped: None,
+            agent_status: AgentStatus::Idle,
+            state_change_seq: index as u64,
+            state_labels: Vec::new(),
+            tokens: Vec::new(),
+            focused: Some(index) == focused,
+        });
+    }
+    projected
+}
+
+/// hall: the agent panes the agents list drew, top to bottom (only whole rows are drawn).
+fn visible_agent_rows(state: &ClientShellState) -> Vec<usize> {
+    state
+        .hits
+        .agents
+        .iter()
+        .filter(|(rect, _)| super::contains(state.hits.agent_body, (rect.x, rect.y)))
+        .map(|(rect, pane_id)| {
+            assert!(rect.bottom() <= state.hits.agent_body.bottom());
+            pane_id
+                .strip_prefix("agent-pane-")
+                .expect("an agent row")
+                .parse()
+                .expect("agent index")
+        })
+        .collect()
+}
+
+fn focus_agent(state: &mut ClientShellState, count: usize, focused: usize) -> Vec<usize> {
+    state.set_snapshot(Box::new(agent_list_snapshot(count, Some(focused))));
+    state.set_pane_surface(surface());
+    state.compose(106, 20).expect("agents list");
+    visible_agent_rows(state)
+}
+
+#[test]
+fn agents_list_scrolls_the_highlighted_row_into_view_by_as_little_as_it_takes() {
+    for (row_gap, two_lines) in [(0, false), (1, false), (0, true), (1, true)] {
+        let mut config = Config::default();
+        config.ui.sidebar.agents.row_gap = row_gap;
+        if two_lines {
+            // A name over a subtitle, as the liege's rows are.
+            config.ui.sidebar.agents.rows = vec![
+                vec![
+                    crate::config::AgentSidebarToken::StateIcon,
+                    crate::config::AgentSidebarToken::Agent,
+                ],
+                vec![crate::config::AgentSidebarToken::Workspace],
+            ];
+        }
+        let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+        let first = focus_agent(&mut state, 12, 0);
+        assert_eq!(
+            first.first(),
+            Some(&0),
+            "gap {row_gap}, two lines {two_lines}"
+        );
+        let shown = first.len();
+        assert!(
+            shown < 12,
+            "the list overflows (gap {row_gap}, two lines {two_lines})"
+        );
+        assert!(state.hits.agent_max_scroll > 0);
+
+        // Below the fold: the row lands at the bottom, whole, with the rows above it kept.
+        let target = shown + 2;
+        let below = focus_agent(&mut state, 12, target);
+        assert_eq!(
+            below.last(),
+            Some(&target),
+            "gap {row_gap}, two lines {two_lines}"
+        );
+        assert_eq!(below.len(), shown, "gap {row_gap}, two lines {two_lines}");
+        assert_eq!(
+            state.agent_scroll,
+            target + 1 - shown,
+            "gap {row_gap}, two lines {two_lines}"
+        );
+        let target_rect = state
+            .hits
+            .agents
+            .iter()
+            .find(|(_, pane_id)| *pane_id == format!("agent-pane-{target}"))
+            .expect("the highlighted row")
+            .0;
+        assert_eq!(target_rect.height, if two_lines { 2 } else { 1 });
+
+        // Already in view: nothing moves.
+        let before = state.agent_scroll;
+        let visible = focus_agent(&mut state, 12, below[1]);
+        assert_eq!(
+            state.agent_scroll, before,
+            "gap {row_gap}, two lines {two_lines}"
+        );
+        assert_eq!(visible, below, "gap {row_gap}, two lines {two_lines}");
+
+        // Above the fold: the row lands at the top.
+        let above = focus_agent(&mut state, 12, 1);
+        assert_eq!(
+            state.agent_scroll, 1,
+            "gap {row_gap}, two lines {two_lines}"
+        );
+        assert_eq!(
+            above.first(),
+            Some(&1),
+            "gap {row_gap}, two lines {two_lines}"
+        );
+
+        // The last row: the list ends at its bottom.
+        let last = focus_agent(&mut state, 12, 11);
+        assert_eq!(
+            last.last(),
+            Some(&11),
+            "gap {row_gap}, two lines {two_lines}"
+        );
+        assert_eq!(state.agent_scroll, state.hits.agent_max_scroll);
+    }
+}
+
+#[test]
+fn agents_list_keeps_a_manual_scroll_until_the_highlight_changes() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let shown = focus_agent(&mut state, 12, 11);
+    assert_eq!(shown.last(), Some(&11));
+    let body = state.hits.agent_body;
+
+    // The wheel scrolls the highlighted row out of view, and later frames leave it there.
+    for _ in 0..12 {
+        state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+            kind: MouseEventKind::ScrollUp,
+            column: body.x + 1,
+            row: body.y,
+            modifiers: KeyModifiers::empty(),
+        })]);
+    }
+    assert_eq!(state.agent_scroll, 0);
+    for _ in 0..3 {
+        state.set_snapshot(Box::new(agent_list_snapshot(12, Some(11))));
+        state.set_pane_surface(surface());
+        state.compose(106, 20).expect("agents list");
+        assert_eq!(state.agent_scroll, 0);
+        assert!(!visible_agent_rows(&state).contains(&11));
+    }
+
+    // A new highlight brings its row back into view.
+    let shown = focus_agent(&mut state, 12, 10);
+    assert_eq!(shown.last(), Some(&10));
+
+    // So does a new agent that pushes the highlighted row out of view.
+    state.agent_scroll = 0;
+    state.compose(106, 20).expect("agents list");
+    assert_eq!(state.agent_scroll, 0);
+    let shown = focus_agent(&mut state, 13, 10);
+    assert!(shown.contains(&10));
+}
+
+#[test]
+fn agents_list_reveals_the_highlighted_row_when_its_height_changes() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    focus_agent(&mut state, 12, 6);
+    assert!(visible_agent_rows(&state).contains(&6));
+    state.compose(106, 12).expect("a shorter list");
+    let shown = visible_agent_rows(&state);
+    assert!(!shown.is_empty());
+    assert!(shown.contains(&6), "{shown:?}");
+}
+
+#[test]
+fn next_agent_leaves_the_scroll_to_the_list() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut projected = agent_list_snapshot(12, Some(0));
+    projected.focused_pane_id = Some("agent-pane-0".into());
+    state.set_snapshot(Box::new(projected));
+    state.set_pane_surface(surface());
+    state.compose(106, 20).expect("agents list");
+    let before = state.agent_scroll;
+    let mut next = ClientShellInput::default();
+    state.record_binding(
+        crate::input::KeybindMatch::Action(crate::input::KeybindAction::PreviousAgent),
+        &mut next,
+    );
+    assert!(matches!(
+        &next.actions[..],
+        [ClientShellAction::Endpoint { request, .. }]
+            if matches!(
+                &request.method,
+                crate::api::schema::Method::PaneFocus(target) if target.pane_id == "agent-pane-11"
+            )
+    ));
+    assert_eq!(state.agent_scroll, before);
+    let shown = focus_agent(&mut state, 12, 11);
+    assert_eq!(shown.last(), Some(&11));
 }

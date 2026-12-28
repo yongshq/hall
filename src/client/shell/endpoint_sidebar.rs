@@ -381,6 +381,7 @@ pub(super) fn render_expanded(
         state.active_endpoint_id,
         config,
         state.agent_scroll,
+        state.agent_reveal_anchor,
         hits,
     );
     hits.sidebar_toggle = Rect::new(
