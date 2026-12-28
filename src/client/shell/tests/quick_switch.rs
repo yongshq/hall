@@ -747,12 +747,21 @@ fn help_labels_wrapped(config_toml: &str, cols: u16) -> Vec<String> {
 }
 
 #[test]
-fn the_direct_keys_wrap_no_help_row_at_60_columns() {
-    // The joined keys keep the quick switch row whole at 60 columns. The key column is as wide
-    // as the widest key (to its cap), so the merged key widens it a little against the single
-    // `prefix+a`, and the changes row, the longest label, may wrap there; only the quick switch
-    // row is checked.
-    let now = help_labels_wrapped("", 60);
-    assert!(!now.iter().any(|label| label == "quick switch"));
+fn the_direct_keys_keep_quick_switch_whole_and_wrap_one_more_help_row_at_60_columns() {
+    // The key column is as wide as the widest key (to its cap), so the joined default keys
+    // (`prefix+a / cmd|ctrl+shift+a`, 27 columns) make it wider than the single `prefix+a` does.
+    // At 60 columns the quick switch row stays whole either way; the wider column also wraps
+    // the changes row. The exact sets are pinned so any further widening shows up.
+    assert_eq!(
+        help_labels_wrapped("", 60),
+        [
+            "changes panel (git diffs)",
+            "search paths and changed lines"
+        ]
+    );
+    assert_eq!(
+        help_labels_wrapped("[keys]\nquick_switch = \"prefix+a\"\n", 60),
+        ["search paths and changed lines"]
+    );
     assert!(help_labels_wrapped("", 160).is_empty());
 }
