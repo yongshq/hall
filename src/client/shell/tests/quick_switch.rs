@@ -747,16 +747,18 @@ fn help_labels_wrapped(config_toml: &str, cols: u16) -> Vec<String> {
 }
 
 #[test]
-fn the_direct_keys_keep_quick_switch_whole_and_wrap_one_more_help_row_at_60_columns() {
+fn the_direct_keys_keep_quick_switch_whole_and_wrap_two_more_help_rows_at_60_columns() {
     // The key column is as wide as the widest key (to its cap), so the joined default keys
     // (`prefix+a / cmd|ctrl+shift+a`, 27 columns) make it wider than the single `prefix+a` does.
     // At 60 columns the quick switch row stays whole either way; the wider column also wraps
-    // the changes row. The exact sets are pinned so any further widening shows up.
+    // the changes row and the previous tab, any workspace row. The exact sets are pinned so any
+    // further widening shows up.
     assert_eq!(
         help_labels_wrapped("", 60),
         [
             "changes panel (git diffs)",
-            "search paths and changed lines"
+            "search paths and changed lines",
+            "previous tab, any workspace"
         ]
     );
     assert_eq!(
