@@ -189,9 +189,12 @@ fn parse_tab_move_args(args: &[String]) -> Result<TabMoveParams, String> {
     let [raw_tab_id, raw_index] = args else {
         return Err(TAB_MOVE_USAGE.into());
     };
-    let insert_index = raw_index
-        .parse::<usize>()
-        .map_err(|_| format!("invalid index: {raw_index}\n{TAB_MOVE_USAGE}"))?;
+    // ASCII digits only: `usize::from_str` also takes a leading `+`. An index
+    // too large for `usize` is a usage error too.
+    let insert_index = Some(raw_index.as_str())
+        .filter(|text| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|text| text.parse::<usize>().ok())
+        .ok_or_else(|| format!("invalid index: {raw_index}\n{TAB_MOVE_USAGE}"))?;
 
     Ok(TabMoveParams {
         tab_id: super::normalize_tab_id(raw_tab_id),
@@ -223,6 +226,7 @@ fn print_tab_help() {
     eprintln!("  hall tab rename <tab_id> <label>");
     eprintln!("  hall tab move <tab_id> <index>");
     eprintln!("    index counts the workspace's tabs before the move: 0 puts the tab first, the tab count puts it last");
+    eprintln!("    an index that is not plain digits, or too large for a number, is a usage error (exit 2)");
     eprintln!("  hall tab close <tab_id>");
 }
 
@@ -292,7 +296,7 @@ mod tests {
                 TAB_MOVE_USAGE
             );
         }
-        for bad_index in ["-1", "first", "1.5", ""] {
+        for bad_index in ["-1", "+1", "first", "1.5", "", "99999999999999999999"] {
             assert_eq!(
                 parse_tab_move_args(&args(&["w1:t1", bad_index])).unwrap_err(),
                 format!("invalid index: {bad_index}\n{TAB_MOVE_USAGE}")
