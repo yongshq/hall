@@ -3061,7 +3061,8 @@ fn a_worktree_git_cannot_read_keeps_its_last_good_entry_stale_until_a_good_read(
     assert!(set.failed.is_some());
     let error = changes.error.clone().expect("said");
     assert!(error.starts_with(&format!("stale: {name}: ")), "{error}");
-    assert!(error.contains("index"), "git's own words: {error}");
+    // Git's words cut to their cause, the index's path left out: the set's name says where.
+    assert!(error.ends_with(": Permission denied"), "{error}");
     assert_eq!(changes.stale_read.get(&set.key), Some(&start));
     let panel = panel_text(&mut state);
     // The long folder name cuts the label's own stale word: the header says it.
@@ -3112,24 +3113,117 @@ fn a_set_git_cannot_read_on_r_keeps_its_entry_and_one_never_read_shows_why() {
     assert_eq!(changes.sets[1], site);
     // One never read before shows, with why, not as nothing.
     assert!(changes.sets[2].files.is_empty() && changes.sets[2].failed.is_some());
+    // The set kept is stale; the one never read shows nothing stale, so it is worded as its
+    // row words it.
     let error = changes.error.clone().expect("said");
-    assert!(
-        error.starts_with("stale: ansel-fix: fatal: bad object")
-            && error.contains("hall: fatal: index file open failed"),
-        "{error}"
+    assert_eq!(
+        error,
+        "stale: ansel-fix: bad object refs/heads/feat; \
+         cannot read: hall: index file open failed: Permission denied"
     );
     let panel = panel_text(&mut state);
     assert!(
         panel.contains("hall: ansel-fix, 2 commits · stale"),
         "{panel}"
     );
-    assert!(panel.contains("cannot read: fatal"), "{panel}");
+    assert!(panel.contains("cannot read: index file open"), "{panel}");
     // A good read of them all clears it.
     let read = press(&mut state, b"r");
     let scan = answer_pane_list(&mut state, &read, &[]);
     state.receive_changes_scan(scan.generation, sets());
     assert_eq!(changes_of(&state).sets, sets());
     assert_eq!(changes_of(&state).error, None);
+    assert!(!panel_text(&mut state).contains("stale"));
+}
+
+#[test]
+fn the_selection_settles_on_the_first_file_past_a_set_git_cannot_read() {
+    // A set never read has no file; errand sets come first, so it may be the first set. The
+    // selection is never left on a file that is not there, and j never skips the first.
+    let new = failed(
+        set("errand:new", Some("ansel"), "hall: new, uncommitted", None),
+        "fatal: .git/index: index file open failed: Permission denied",
+    );
+    let read = vec![new.clone(), sets()[1].clone()];
+    let (mut state, _) = opened_with(read.clone());
+    let at = |state: &ClientShellState| {
+        let changes = changes_of(state);
+        (changes.selected_set, changes.selected_file)
+    };
+    assert_eq!(at(&state), (1, 0));
+    press(&mut state, b"j");
+    assert_eq!(at(&state), (1, 1));
+    press(&mut state, b"k");
+    assert_eq!(at(&state), (1, 0));
+    // The file selected gone with its set, the next read settles the same way.
+    let (mut state, _) = opened_with(sets());
+    press(&mut state, b"j");
+    assert_eq!(at(&state), (0, 1));
+    let r = press(&mut state, b"r");
+    let scan = answer_pane_list(&mut state, &r, &[]);
+    state.receive_changes_scan(scan.generation, read);
+    assert_eq!(at(&state), (1, 0));
+    press(&mut state, b"j");
+    assert_eq!(at(&state), (1, 1));
+    // Left on no file shown however it got there, j goes to the first, k too.
+    for key in [b"j", b"k"] {
+        state.changes.selected_set = 0;
+        state.changes.selected_file = 0;
+        press(&mut state, key);
+        assert_eq!(at(&state), (1, 0), "{}", key[0] as char);
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn a_repository_whose_git_cannot_be_read_keeps_its_last_good_entry_stale() {
+    use std::os::unix::fs::PermissionsExt;
+    // The second review's live case: `chmod 000 .git` on a shown repository, the panel
+    // unfocused. Git says "not a git repository"; the panel never says "no changes".
+    let repo = repo_with_an_edit("git000");
+    let folder = repo.0.to_str().unwrap().to_owned();
+    let mut state = opened_on(&[&folder]);
+    press(&mut state, b"\x1b");
+    assert_eq!(paths_shown(&state), vec!["notes.txt"]);
+    let start = changes_of(&state).read_at.expect("read");
+    let git = repo.0.join(".git");
+    let mode = std::fs::metadata(&git).unwrap().permissions().mode();
+    let back = ModeBack(git.clone(), mode);
+    std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read_dir(&git).is_ok() {
+        // Run as root: nothing is unreadable.
+        return;
+    }
+    let own_read = |state: &mut ClientShellState, at: u64| {
+        let read = tick(state, start + std::time::Duration::from_secs(at));
+        assert!(reads(&read), "a read at {at}s");
+        let scan = answer_pane_list(state, &read, &[&folder]);
+        run_scan(state, &scan);
+    };
+    own_read(&mut state, 11);
+    assert_eq!(paths_shown(&state), vec!["notes.txt"]);
+    let changes = changes_of(&state);
+    assert!(changes.sets[0].failed.is_some());
+    let name = repo.0.file_name().unwrap().to_str().unwrap();
+    assert_eq!(
+        changes.error.as_deref(),
+        Some(format!("stale: {name}: Permission denied").as_str())
+    );
+    let panel = panel_text(&mut state);
+    assert!(!panel.contains("no changes in this hall"), "{panel}");
+    assert!(panel.contains("M notes.txt"), "{panel}");
+    // Failing again, past the threshold its age shows, with no `r to refresh`: `r` reads it
+    // no better.
+    own_read(&mut state, 35);
+    tick(&mut state, start + std::time::Duration::from_secs(40));
+    let panel = panel_text(&mut state);
+    assert!(panel.contains("read 40s ago"), "{panel}");
+    assert!(!panel.contains("r to refresh"), "{panel}");
+    drop(back);
+    own_read(&mut state, 46);
+    let changes = changes_of(&state);
+    assert_eq!(changes.sets[0].failed, None);
+    assert_eq!(changes.error, None);
     assert!(!panel_text(&mut state).contains("stale"));
 }
 

@@ -2,7 +2,9 @@
 //! unified diff over the panes to the panel's left.
 
 use super::*;
-use crate::client::changes::{ChangedFile, ChangesHit, DiffLine, DiffLineKind, FileDiff, Needle};
+use crate::client::changes::{
+    short_reason, ChangedFile, ChangesHit, DiffLine, DiffLineKind, FileDiff, Needle,
+};
 use crate::client::shell::changes::{diff_key, ChangesFocus, ClientChangesPanel};
 
 /// A file row drawn, with its set and its place in that set.
@@ -127,11 +129,35 @@ pub(crate) fn render_changes_panel(
         body.y += 1;
         body.height -= 1;
     }
+    // The note on what the listing names takes the header's second row only when it is free:
+    // with a failed read's word there, it gets a row of its own, so neither hides the other.
+    if let Some(note) = o
+        .note
+        .as_deref()
+        .filter(|_| o.error.is_some() && (o.search.active() || !o.loading) && body.height > 1)
+    {
+        put_text(
+            b,
+            body.x,
+            body.y,
+            body.width,
+            &fit_end(&format!(" {note}"), body.width as usize),
+            base.fg(p.peach),
+        );
+        body.y += 1;
+        body.height -= 1;
+    }
     // A read older than the panel reads on its own says how old it is, right under the
-    // header, and its list is dimmed: what it shows may be long gone.
+    // header, and its list is dimmed: what it shows may be long gone. With a set git cannot
+    // read, `r` reads it no better, so the hint is left out.
     if let Some(age) = o.age.as_deref().filter(|_| body.height > 1) {
+        let refresh = if o.sets.iter().any(|set| set.failed.is_some()) {
+            ""
+        } else {
+            ", r to refresh"
+        };
         let forms = [
-            format!(" read {age} ago, r to refresh"),
+            format!(" read {age} ago{refresh}"),
             format!(" read {age} ago"),
             format!(" {age} ago"),
         ];
@@ -566,7 +592,10 @@ fn render_set_detail(
             rect.x,
             rect.y,
             rect.width,
-            &fit_end(&format!("    cannot read: {reason}"), rect.width as usize),
+            &fit_end(
+                &format!("    cannot read: {}", short_reason(reason)),
+                rect.width as usize,
+            ),
             style.fg(p.yellow),
         );
         return;
@@ -1462,17 +1491,17 @@ mod tests {
             stamp: 0,
             failed: failed.map(str::to_owned),
         };
+        // Git puts the path first: the row keeps the cause, which a cut at the width would lose.
+        let why = "fatal: /home/liege/very/long/path/.git/index: index file open failed: \
+                   Permission denied";
         let panel = ClientChangesPanel {
-            error: Some("stale: wt: fatal: index".into()),
+            error: Some("stale: wt: Permission denied".into()),
+            note: Some("the listing names no errand's work: folders only".into()),
+            age: Some("1h 20m".into()),
             sets: vec![
-                set(
-                    "folder:/wt",
-                    "wt: uncommitted",
-                    "notes.txt",
-                    Some("fatal: index"),
-                ),
+                set("folder:/wt", "wt: uncommitted", "notes.txt", Some(why)),
                 set("folder:/ok", "ok: uncommitted", "fresh.txt", None),
-                set("folder:/new", "new: uncommitted", "", Some("fatal: index")),
+                set("folder:/new", "new: uncommitted", "", Some(why)),
             ],
             ..ClientChangesPanel::default()
         };
@@ -1490,13 +1519,21 @@ mod tests {
         };
         let dim =
             |y: usize| (1..width - 1).all(|x| b[(x, y as u16)].modifier.contains(Modifier::DIM));
-        assert!(rows[1].contains("stale: wt: fatal: index"), "{rows:#?}");
+        assert!(
+            rows[1].contains("stale: wt: Permission denied"),
+            "{rows:#?}"
+        );
+        // The listing's note is not hidden by the stale word: it has a row of its own.
+        assert!(rows[2].contains("the listing names no errand"), "{rows:#?}");
+        // `r` reads an unreadable set no better: the age gives no such hint.
+        assert!(rows[3].contains("read 1h 20m ago"), "{rows:#?}");
+        assert!(!rows[3].contains("r to refresh"), "{rows:#?}");
         assert!(rows[row("wt: uncommitted")].contains("· stale"));
         assert!(dim(row("wt: uncommitted")) && dim(row("notes.txt")));
         assert!(!dim(row("ok: uncommitted")) && !dim(row("fresh.txt")));
         assert!(!rows[row("ok: uncommitted")].contains("stale"));
         // Never read: why, in place of a count that would read as nothing changed.
-        let why = row("cannot read: fatal: index");
+        let why = row("cannot read: Permission denied");
         assert_eq!(why, row("new: uncommitted") + 1);
         assert!(!rows[why].contains("0 files"));
     }

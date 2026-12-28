@@ -14,8 +14,9 @@ use std::time::{Duration, Instant};
 
 use super::*;
 use crate::client::changes::{
-    ChangeSet, ChangedFile, ChangesDiffRequest, ChangesIndexRequest, ChangesScanRequest,
-    ChangesSearchRequest, ErrandSource, FileDiff, GitWatch, IndexedFile, SearchHits,
+    short_reason, ChangeSet, ChangedFile, ChangesDiffRequest, ChangesIndexRequest,
+    ChangesScanRequest, ChangesSearchRequest, ErrandSource, FileDiff, GitWatch, IndexedFile,
+    SearchHits,
 };
 use crate::client::reeve_listing::{HandState, ReeveListing};
 use crate::client::shell::changes_search::{push_query_text, ChangesSearch};
@@ -59,7 +60,8 @@ pub(crate) struct ClientChangesPanel {
     /// A word on what the panel could not look at, from the listing: set again from every
     /// read of the listing, not only at a scan.
     pub(crate) note: Option<String>,
-    /// Why the last read failed, or which sets it could not read (`stale: <set>: <why>`); the
+    /// Why the last read failed, or which sets it could not read (`stale: <set>: <why>` for one
+    /// that shows its last good entry, `cannot read: <set>: <why>` for one never read); the
     /// sets shown, or those sets, are the last good read's.
     pub(crate) error: Option<String>,
     /// When the read whose sets show started; none before the first. A set git failed to read
@@ -173,21 +175,23 @@ impl ClientChangesPanel {
     /// is left.
     fn take_read(&mut self, sets: Vec<ChangeSet>, started: Option<Instant>) -> Vec<ChangeSet> {
         let mut stale = HashMap::new();
-        let mut words = Vec::new();
+        let (mut kept, mut unread) = (Vec::new(), Vec::new());
         let sets = sets
             .into_iter()
             .map(|set| {
                 let Some(reason) = set.failed.clone() else {
                     return set;
                 };
-                words.push(format!("{}: {reason}", set.name()));
+                let word = format!("{}: {}", set.name(), short_reason(&reason));
                 let Some(before) = self
                     .sets
                     .iter()
                     .find(|before| before.key == set.key && !before.files.is_empty())
                 else {
+                    unread.push(word);
                     return set;
                 };
+                kept.push(word);
                 let read = self.stale_read.get(&set.key).copied().or(self.read_at);
                 if let Some(read) = read {
                     stale.insert(set.key.clone(), read);
@@ -198,7 +202,14 @@ impl ClientChangesPanel {
                 }
             })
             .collect();
-        self.error = (!words.is_empty()).then(|| format!("stale: {}", words.join("; ")));
+        // A set kept from before is stale; one never read shows nothing stale, only that it
+        // cannot be read, as its row says.
+        let words: Vec<String> = [("stale", kept), ("cannot read", unread)]
+            .into_iter()
+            .filter(|(_, sets)| !sets.is_empty())
+            .map(|(word, sets)| format!("{word}: {}", sets.join("; ")))
+            .collect();
+        self.error = (!words.is_empty()).then(|| words.join("; "));
         self.read_at = started;
         self.old = false;
         if stale.is_empty() {
@@ -808,6 +819,21 @@ impl ClientShellState {
         if !same {
             changes.diff_scroll = 0;
         }
+        // A set git could not read, never read before, has no file: the selection settles on
+        // the first file shown rather than on one that is not there.
+        let (set_index, file_index) = if changes
+            .sets
+            .get(set_index)
+            .is_some_and(|set| file_index < set.files.len())
+        {
+            (set_index, file_index)
+        } else {
+            changes
+                .sets
+                .iter()
+                .position(|set| !set.files.is_empty())
+                .map_or((0, 0), |set| (set, 0))
+        };
         changes.selected_set = set_index;
         changes.selected_file = file_index;
         // The index was of the sets before: each file still listed keeps its lines and its hit
@@ -1046,9 +1072,13 @@ impl ClientShellState {
         };
         let current = files
             .iter()
-            .position(|&at| at == (self.changes.selected_set, self.changes.selected_file))
-            .unwrap_or(0);
-        let next = current.saturating_add_signed(delta).min(last);
+            .position(|&at| at == (self.changes.selected_set, self.changes.selected_file));
+        // With no file shown selected, a move down starts at the first, not past it.
+        let next = match current {
+            Some(current) => current.saturating_add_signed(delta),
+            None => usize::try_from(delta.saturating_sub(1)).unwrap_or(0),
+        }
+        .min(last);
         self.select_changes_file(files[next], outcome);
     }
 

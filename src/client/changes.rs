@@ -1299,24 +1299,114 @@ pub(crate) fn scan(request: &ChangesScanRequest) -> Vec<ChangeSet> {
         .iter()
         .map(|path| crate::worktree::canonical_or_original(path))
         .collect();
-    let mut roots: Vec<PathBuf> = Vec::new();
+    let mut roots: Vec<(PathBuf, Option<String>)> = Vec::new();
     for folder in &request.folders {
-        let Some(root) = crate::workspace::git_status_cache_key(folder) else {
-            continue;
+        // A `.git` there that cannot be read is a set git failed to read, in the folder's
+        // own name, not a folder with no repository.
+        let (root, failed) = match repo_root(folder) {
+            Ok(Some(root)) => (root, None),
+            Ok(None) => continue,
+            Err((root, reason)) => (root, Some(reason)),
         };
-        if roots.contains(&root) || exclude.contains(&root) {
+        if roots.iter().any(|(seen, _)| *seen == root) || exclude.contains(&root) {
             continue;
         }
-        roots.push(root);
+        roots.push((root, failed));
     }
-    for root in roots {
-        match folder_set(&root) {
+    for (root, failed) in roots {
+        let read = match failed {
+            Some(reason) => Err(reason),
+            None => folder_set(&root),
+        };
+        match read {
             Ok(Some(set)) => sets.push(set),
             Ok(None) => {}
             Err(reason) => sets.push(failed_folder_set(&root, reason)),
         }
     }
     sets
+}
+
+/// The repository `start` is in, as `git_status_cache_key` finds it, none when there is
+/// none; an error, with the folder that holds it and why, when a `.git` on the way up to it
+/// is there but cannot be read (a `.git` git may not open, a `gitdir:` file or worktree admin
+/// folder it may not read), since git takes that as no repository and the folder's changes
+/// would read as none. Only what is not there at all is no repository.
+fn repo_root(start: &Path) -> Result<Option<PathBuf>, (PathBuf, String)> {
+    let root = crate::workspace::git_status_cache_key(start);
+    let mut current = if start.is_dir() {
+        Some(start)
+    } else {
+        start.parent()
+    };
+    while let Some(dir) = current {
+        if root
+            .as_deref()
+            .is_some_and(|root| crate::worktree::canonical_or_original(dir) == root)
+        {
+            break;
+        }
+        if let Some(reason) = unreadable_git(dir) {
+            return Err((crate::worktree::canonical_or_original(dir), reason));
+        }
+        current = dir.parent();
+    }
+    Ok(root)
+}
+
+/// Why the `.git` in `dir` is there but cannot be read: it, the `gitdir:` file it is or the
+/// admin folder that names, or the `HEAD` in that, fails with anything but "not there". None
+/// when there is none, or it can be read (whether git takes it as a repository or not).
+fn unreadable_git(dir: &Path) -> Option<String> {
+    use std::io::ErrorKind;
+    let unread = |path: &Path, error: std::io::Error| match error.kind() {
+        ErrorKind::NotFound | ErrorKind::NotADirectory | ErrorKind::InvalidData => None,
+        _ => Some(format!("{}: {}", path.display(), io_cause(&error))),
+    };
+    let git = dir.join(".git");
+    if let Err(error) = std::fs::symlink_metadata(&git) {
+        return unread(&git, error);
+    }
+    let admin = match std::fs::metadata(&git) {
+        Ok(meta) if meta.is_dir() => git,
+        Ok(_) => match std::fs::read_to_string(&git) {
+            // A `.git` file that is no `gitdir:` file is no repository to git.
+            Ok(text) => dir.join(text.trim().strip_prefix("gitdir:")?.trim()),
+            Err(error) => return unread(&git, error),
+        },
+        Err(error) => return unread(&git, error),
+    };
+    let head = admin.join("HEAD");
+    std::fs::metadata(&head)
+        .err()
+        .and_then(|error| unread(&head, error))
+}
+
+/// An IO error as words, without the `(os error 13)` it ends with.
+fn io_cause(error: &std::io::Error) -> String {
+    let text = error.to_string();
+    match text.rfind(" (os error ") {
+        Some(at) => text[..at].to_owned(),
+        None => text,
+    }
+}
+
+/// Why git failed, as short as says it: git's `fatal: <path>: <what>: <cause>` (and an IO
+/// error's `<path>: <cause>`) to its cause, `Permission denied`, since the set's name already
+/// says where and a line cut at the panel's width would keep the path and lose the cause.
+/// Anything else is kept, less its `fatal: ` or `error: `.
+pub(crate) fn short_reason(reason: &str) -> &str {
+    let reason = reason.trim();
+    let reason = reason
+        .strip_prefix("fatal: ")
+        .or_else(|| reason.strip_prefix("error: "))
+        .unwrap_or(reason);
+    match reason.split_once(": ") {
+        Some((first, rest)) if first.contains('/') || first.starts_with('.') => {
+            rest.rsplit(": ").next().unwrap_or(rest).trim()
+        }
+        _ => reason,
+    }
 }
 
 /// An errand's set git failed to read: no files, and why.
@@ -1370,19 +1460,17 @@ fn errand_set(errand: &ErrandSource) -> Result<Option<ChangeSet>, String> {
         branch: errand.branch.clone(),
     };
     // A repository that is gone, or none, has no commits to show, as a gone copy has no edits:
-    // git fails on what is there, not on what is not.
-    let gone = crate::workspace::git_status_cache_key(repo).is_none();
-    let (commits, mut files, mut tips) = if errand.landed || gone {
+    // git fails on what is there, not on what is not. One there that cannot be read fails.
+    let gone = || repo_root(repo).map(|root| root.is_none());
+    let (commits, mut files, mut tips) = if errand.landed || gone().map_err(|(_, why)| why)? {
         (0, Vec::new(), Vec::new())
     } else {
         branch_files(errand, &source)?.unwrap_or_default()
     };
-    // A copy that is gone, or no repository, leaves the commits alone.
-    let copy = match errand
-        .copy
-        .as_deref()
-        .and_then(crate::workspace::git_status_cache_key)
-    {
+    // A copy that is gone, or no repository, leaves the commits alone; one there that cannot be
+    // read fails the set, which then shows stale, its uncommitted part with it.
+    let copy_repo = errand.copy.as_deref().map(repo_root).transpose();
+    let copy = match copy_repo.map_err(|(_, reason)| reason)?.flatten() {
         Some(root) => worktree_files(&root)?,
         None => None,
     };
@@ -1897,7 +1985,28 @@ fn git_commit(dir: &Path, name: &str) -> Result<Option<String>, String> {
         Err(GitFailure {
             code: Some(1),
             reason,
-        }) if reason.is_none() => Ok(None),
+        }) if reason.is_none() => git_names(dir, name),
+        Err(failure) => Err(failure.into()),
+    }
+}
+
+/// A name that names no commit: none when it names nothing at all, an error when it names an
+/// object that is not a commit git can read (a ref to an object that is not there, in a
+/// repository half copied), which `^{commit}` says the same way.
+fn git_names(dir: &Path, name: &str) -> Result<Option<String>, String> {
+    match git_run(
+        dir,
+        &["rev-parse", "--verify", "--quiet", name],
+        MAX_LIST_BYTES,
+    ) {
+        Ok((out, _)) => match String::from_utf8_lossy(&out).trim() {
+            "" => Ok(None),
+            oid => Err(format!("{name} names {oid}, no commit git can read")),
+        },
+        Err(GitFailure {
+            code: Some(1),
+            reason: None,
+        }) => Ok(None),
         Err(failure) => Err(failure.into()),
     }
 }
@@ -2720,6 +2829,231 @@ mod tests {
                 .is_some_and(|reason| reason.contains("Permission denied")),
             "{sets:?}"
         );
+    }
+
+    /// The one set a scan of `folder` gives, as (key, why it failed).
+    fn only_set(folder: &Path) -> (String, Option<String>) {
+        let sets = scan(&ChangesScanRequest {
+            generation: 1,
+            folders: vec![folder.to_path_buf()],
+            ..ChangesScanRequest::default()
+        });
+        assert_eq!(sets.len(), 1, "{sets:?}");
+        (sets[0].key.clone(), sets[0].failed.clone())
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_repository_whose_git_cannot_be_read_is_a_failure_and_only_none_there_is_no_set() {
+        // The reviewer's live case: `chmod 000 .git`. Git says "not a git repository", but the
+        // folder is one, with an edit on disk: the set fails, it is never read as no changes.
+        let base = fixture("unreadable-git");
+        let repo = repo(&base.0);
+        write(&repo, "src/lib.rs", b"edited\n");
+        let key = format!("folder:{}", repo.display());
+        // From the repository and from a folder in it alike, the set is the repository's.
+        for folder in [repo.clone(), repo.join("src")] {
+            assert_eq!(only_set(&folder), (key.clone(), None));
+        }
+        let git = Unreadable::new(repo.join(".git"));
+        if std::fs::read_dir(&git.0).is_ok() {
+            // Run as root: nothing is unreadable.
+            return;
+        }
+        for folder in [repo.clone(), repo.join("src")] {
+            let (got, failed) = only_set(&folder);
+            assert_eq!(
+                got, key,
+                "kept in the repository's name, so its last entry stays"
+            );
+            let failed = failed.expect("a failure, not no set");
+            assert_eq!(short_reason(&failed), "Permission denied", "{failed}");
+        }
+        let errand = errand(&repo, "feat/work");
+        assert!(errand_set(&errand).is_err(), "an errand's repository alike");
+        drop(git);
+        assert_eq!(only_set(&repo), (key, None));
+        // Nothing there, all the way up: no set. A `.git` with no HEAD is no repository either.
+        let plain = base.0.join("plain");
+        std::fs::create_dir_all(plain.join(".git")).unwrap();
+        let none = scan(&ChangesScanRequest {
+            generation: 1,
+            folders: vec![plain, base.0.join("missing")],
+            ..ChangesScanRequest::default()
+        });
+        assert!(none.is_empty(), "{none:?}");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_linked_worktree_whose_admin_folder_or_git_file_cannot_be_read_is_a_failure() {
+        let base = fixture("unreadable-wt");
+        let repo = repo(&base.0);
+        let wt = base.0.join("wt");
+        run(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                "-b",
+                "wt",
+                wt.to_str().unwrap(),
+            ],
+        );
+        write(&wt, "src/lib.rs", b"edited\n");
+        let key = format!("folder:{}", wt.display());
+        assert_eq!(only_set(&wt), (key.clone(), None));
+        for unread in [repo.join(".git/worktrees/wt"), wt.join(".git")] {
+            let unread = Unreadable::new(unread);
+            let readable = if unread.0.is_dir() {
+                std::fs::read_dir(&unread.0).is_ok()
+            } else {
+                std::fs::read(&unread.0).is_ok()
+            };
+            if readable {
+                // Run as root: nothing is unreadable.
+                return;
+            }
+            let (got, failed) = only_set(&wt);
+            assert_eq!(got, key, "{}", unread.0.display());
+            let failed = failed.expect("a failure, not no set");
+            assert_eq!(short_reason(&failed), "Permission denied", "{failed}");
+        }
+        assert_eq!(only_set(&wt), (key, None));
+        // An admin folder that is gone (a worktree removed by hand) is no repository: no set.
+        std::fs::remove_dir_all(repo.join(".git/worktrees/wt")).unwrap();
+        let none = scan(&ChangesScanRequest {
+            generation: 1,
+            folders: vec![wt],
+            ..ChangesScanRequest::default()
+        });
+        assert!(none.is_empty(), "{none:?}");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn an_errand_whose_copy_or_repository_cannot_be_read_fails_rather_than_losing_a_part() {
+        let base = fixture("unreadable-errand");
+        let repo = repo(&base.0);
+        run(&repo, &["branch", "feat/work"]);
+        let copy = base.0.join("copy");
+        run(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                copy.to_str().unwrap(),
+                "feat/work",
+            ],
+        );
+        write(&copy, "src/lib.rs", b"copy\n");
+        run(&copy, &["commit", "--quiet", "-am", "work"]);
+        write(&copy, "notes.txt", b"uncommitted\n");
+        let errand = ErrandSource {
+            copy: Some(copy.clone()),
+            ..errand(&repo, "feat/work")
+        };
+        let request = ChangesScanRequest {
+            generation: 1,
+            errands: vec![errand],
+            ..ChangesScanRequest::default()
+        };
+        let good = scan(&request);
+        assert_eq!(good.len(), 1, "{good:?}");
+        assert!(good[0].files.iter().any(|file| file.uncommitted));
+        assert!(good[0].files.iter().any(|file| !file.uncommitted));
+        // The copy's `.git` file unreadable: the set fails (and so shows its last entry,
+        // stale), never its commits alone as though the copy had no edit.
+        let git_file = Unreadable::new(copy.join(".git"));
+        if std::fs::read(&git_file.0).is_ok() {
+            // Run as root: nothing is unreadable.
+            return;
+        }
+        let sets = scan(&request);
+        assert_eq!(sets.len(), 1, "{sets:?}");
+        assert_eq!(sets[0].key, "errand:ansel-fix");
+        assert!(sets[0].files.is_empty());
+        assert!(sets[0].failed.is_some(), "{sets:?}");
+        drop(git_file);
+        // The repository's `.git` unreadable: the set fails, its commits not dropped as gone.
+        let without_copy = ChangesScanRequest {
+            errands: vec![ErrandSource {
+                copy: None,
+                ..request.errands[0].clone()
+            }],
+            ..request.clone()
+        };
+        assert!(scan(&without_copy)[0].failed.is_none());
+        let git = Unreadable::new(repo.join(".git"));
+        let sets = scan(&without_copy);
+        assert_eq!(sets.len(), 1, "{sets:?}");
+        assert_eq!(sets[0].key, "errand:ansel-fix");
+        let failed = sets[0].failed.as_deref().expect("a failure, not gone");
+        assert_eq!(short_reason(failed), "Permission denied", "{failed}");
+        drop(git);
+        assert!(scan(&request)[0].failed.is_none());
+    }
+
+    #[test]
+    fn a_ref_to_an_object_that_is_not_there_is_a_failure_not_no_commit() {
+        let base = fixture("dangling");
+        let repo = repo(&base.0);
+        run(&repo, &["branch", "feat/work"]);
+        // A branch whose ref holds a commit the repository does not have (one half copied).
+        std::fs::write(
+            repo.join(".git/refs/heads/feat/work"),
+            "1234567890123456789012345678901234567890\n",
+        )
+        .unwrap();
+        assert_eq!(git_commit(&repo, "feat/gone"), Ok(None));
+        let error = git_commit(&repo, "feat/work").expect_err("a failure");
+        assert!(error.contains("1234567890"), "{error}");
+        let sets = scan(&ChangesScanRequest {
+            generation: 1,
+            errands: vec![errand(&repo, "feat/work")],
+            ..ChangesScanRequest::default()
+        });
+        assert_eq!(sets.len(), 1, "{sets:?}");
+        assert!(sets[0].failed.is_some(), "{sets:?}");
+        // HEAD before the first commit still names none.
+        let empty = base.0.join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        run(&empty, &["init", "--quiet"]);
+        assert_eq!(git_commit(&empty, "HEAD"), Ok(None));
+    }
+
+    #[test]
+    fn why_git_failed_is_cut_to_its_cause() {
+        let cases = [
+            (
+                "fatal: .git/index: index file open failed: Permission denied",
+                "Permission denied",
+            ),
+            (
+                "fatal: /Users/l/h/.git/worktrees/wt/index: index file open failed: \
+                 Permission denied",
+                "Permission denied",
+            ),
+            ("/r/.git/HEAD: Permission denied", "Permission denied"),
+            (
+                "fatal: index file open failed: Permission denied",
+                "index file open failed: Permission denied",
+            ),
+            (
+                "error: bad object refs/heads/feat",
+                "bad object refs/heads/feat",
+            ),
+            (
+                "fatal: not a git repository (or any of the parent directories): .git",
+                "not a git repository (or any of the parent directories): .git",
+            ),
+            ("git failed", "git failed"),
+        ];
+        for (reason, short) in cases {
+            assert_eq!(short_reason(reason), short, "{reason}");
+        }
     }
 
     #[test]
