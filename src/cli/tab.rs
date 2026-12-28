@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::api::schema::{TabCreateParams, TabListParams, TabRenameParams};
+use crate::api::schema::{TabCreateParams, TabListParams, TabMoveParams, TabRenameParams};
 
 pub(super) fn run_tab_command(args: &[String]) -> std::io::Result<i32> {
     let Some(subcommand) = args.first().map(|arg| arg.as_str()) else {
@@ -14,6 +14,7 @@ pub(super) fn run_tab_command(args: &[String]) -> std::io::Result<i32> {
         "get" => tab_get(&args[1..]),
         "focus" => tab_focus(&args[1..]),
         "rename" => tab_rename(&args[1..]),
+        "move" => tab_move(&args[1..]),
         "close" => tab_close(&args[1..]),
         "help" | "--help" | "-h" => {
             print_tab_help();
@@ -166,6 +167,38 @@ fn tab_rename(args: &[String]) -> std::io::Result<i32> {
     })
 }
 
+const TAB_MOVE_USAGE: &str = "usage: hall tab move <tab_id> <index>";
+
+fn tab_move(args: &[String]) -> std::io::Result<i32> {
+    let params = match parse_tab_move_args(args) {
+        Ok(params) => params,
+        Err(message) => {
+            eprintln!("{message}");
+            return Ok(2);
+        }
+    };
+
+    super::runtime::tab_move(params)
+}
+
+/// Hall: `hall tab move <tab_id> <index>`, a thin wrapper over `tab.move`.
+/// The index counts the workspace's tabs as they stand before the move:
+/// the tab goes before the one now at `<index>`, and the tab count puts it
+/// last. The server checks the bounds.
+fn parse_tab_move_args(args: &[String]) -> Result<TabMoveParams, String> {
+    let [raw_tab_id, raw_index] = args else {
+        return Err(TAB_MOVE_USAGE.into());
+    };
+    let insert_index = raw_index
+        .parse::<usize>()
+        .map_err(|_| format!("invalid index: {raw_index}\n{TAB_MOVE_USAGE}"))?;
+
+    Ok(TabMoveParams {
+        tab_id: super::normalize_tab_id(raw_tab_id),
+        insert_index,
+    })
+}
+
 fn tab_close(args: &[String]) -> std::io::Result<i32> {
     let Some(raw_tab_id) = args.first() else {
         eprintln!("usage: hall tab close <tab_id>");
@@ -188,6 +221,8 @@ fn print_tab_help() {
     eprintln!("  hall tab get <tab_id>");
     eprintln!("  hall tab focus <tab_id>");
     eprintln!("  hall tab rename <tab_id> <label>");
+    eprintln!("  hall tab move <tab_id> <index>");
+    eprintln!("    index counts the workspace's tabs before the move: 0 puts the tab first, the tab count puts it last");
     eprintln!("  hall tab close <tab_id>");
 }
 
@@ -227,5 +262,41 @@ mod tests {
             parse_tab_create_args(&args(&["--env", "KEY"])).unwrap_err(),
             "env must use KEY=VALUE"
         );
+    }
+
+    #[test]
+    fn tab_move_parses_tab_and_index() {
+        assert_eq!(
+            parse_tab_move_args(&args(&["w1:t2", "0"])).unwrap(),
+            TabMoveParams {
+                tab_id: "w1:t2".into(),
+                insert_index: 0,
+            }
+        );
+        let to_end = parse_tab_move_args(&args(&["w1:t1", "3"])).unwrap();
+        assert_eq!(to_end.insert_index, 3);
+        assert_eq!(
+            serde_json::to_value(&to_end).unwrap(),
+            serde_json::json!({
+                "tab_id": "w1:t1",
+                "insert_index": 3,
+            })
+        );
+    }
+
+    #[test]
+    fn tab_move_reports_usage_errors() {
+        for wrong_count in [&[][..], &["w1:t1"][..], &["w1:t1", "0", "1"][..]] {
+            assert_eq!(
+                parse_tab_move_args(&args(wrong_count)).unwrap_err(),
+                TAB_MOVE_USAGE
+            );
+        }
+        for bad_index in ["-1", "first", "1.5", ""] {
+            assert_eq!(
+                parse_tab_move_args(&args(&["w1:t1", bad_index])).unwrap_err(),
+                format!("invalid index: {bad_index}\n{TAB_MOVE_USAGE}")
+            );
+        }
     }
 }

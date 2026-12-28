@@ -427,6 +427,90 @@ mod tests {
         }));
     }
 
+    fn app_with_three_tabs() -> (App, crate::api::EventHub) {
+        let event_hub = crate::api::EventHub::default();
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(
+            &Config::default(),
+            crate::app::AppPolicy::TEST,
+            None,
+            api_rx,
+            event_hub.clone(),
+        );
+        let mut workspace = Workspace::test_new("tabs");
+        workspace.test_add_tab(Some("two"));
+        workspace.test_add_tab(Some("three"));
+        app.state.workspaces = vec![workspace];
+        app.state.active = Some(0);
+        app.state.selected = 0;
+        (app, event_hub)
+    }
+
+    #[test]
+    fn api_tab_move_to_zero_puts_the_tab_first() {
+        let (mut app, _event_hub) = app_with_three_tabs();
+        let moved_root = app.state.workspaces[0].tabs[2].root_pane;
+        let moved_id = app.public_tab_id(0, 2).unwrap();
+
+        let response = app.handle_tab_move(
+            "req".into(),
+            TabMoveParams {
+                tab_id: moved_id.clone(),
+                insert_index: 0,
+            },
+        );
+
+        let success: SuccessResponse = serde_json::from_str(&response).unwrap();
+        let ResponseResult::TabList { tabs } = success.result else {
+            panic!("expected tab list");
+        };
+        assert_eq!(app.state.workspaces[0].tabs[0].root_pane, moved_root);
+        assert_eq!(tabs[0].tab_id, moved_id);
+        assert_eq!(tabs.len(), 3);
+    }
+
+    #[test]
+    fn api_tab_move_rejects_unknown_tab_and_out_of_bounds_index() {
+        let (mut app, event_hub) = app_with_three_tabs();
+        let roots: Vec<_> = app.state.workspaces[0]
+            .tabs
+            .iter()
+            .map(|tab| tab.root_pane)
+            .collect();
+        let tab_id = app.public_tab_id(0, 1).unwrap();
+        let unknown = format!("{}:t99", app.public_workspace_id(0));
+
+        for (params, code) in [
+            (
+                TabMoveParams {
+                    tab_id: unknown,
+                    insert_index: 0,
+                },
+                "tab_not_found",
+            ),
+            (
+                TabMoveParams {
+                    tab_id,
+                    insert_index: 4,
+                },
+                "tab_move_failed",
+            ),
+        ] {
+            let response = app.handle_tab_move("req".into(), params);
+            let error: crate::api::schema::ErrorResponse = serde_json::from_str(&response).unwrap();
+            assert_eq!(error.error.code, code);
+        }
+        assert_eq!(
+            app.state.workspaces[0]
+                .tabs
+                .iter()
+                .map(|tab| tab.root_pane)
+                .collect::<Vec<_>>(),
+            roots
+        );
+        assert!(event_hub.events_after(0).is_empty());
+    }
+
     #[tokio::test]
     async fn tab_create_follows_cached_focused_pane_cwd_without_runtime() {
         let event_hub = crate::api::EventHub::default();

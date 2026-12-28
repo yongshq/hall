@@ -371,3 +371,15 @@ How to send quick switch from `ctrl+shift+a` in Windows Terminal.
 | File | Change |
 |---|---|
 | `docs/next/website/src/content/docs/keyboard.mdx` | Windows Terminal under WSL does not pass `ctrl+shift+a` through as its own key; a `sendInput` action in its settings JSON sends `prefix+a` instead. |
+
+## Tab move from the CLI (2026-12-28)
+
+`hall tab move <tab_id> <index>`, a thin wrapper over the existing `tab.move`, so reeve can put a reeve's own tab first in its workspace. The API and its handler are unchanged.
+
+| File | Change |
+|---|---|
+| `src/cli/tab.rs` | The `move` subcommand: its parse split out (`parse_tab_move_args`) and tested, its usage line and the index rule in `hall tab help`. |
+| `src/cli/runtime.rs` | `tab_move` sends `tab.move` and prints the response. |
+| `src/cli/spec.rs` | `tab move` in help and completions, the index rule in its long help; test. |
+| `src/app/api/tabs.rs` | Tests of `tab.move`: to index 0, an unknown tab and an index past the end. |
+| `docs/next/website/src/content/docs/cli-reference.mdx` | `tab move`, what its index counts, and its errors. |

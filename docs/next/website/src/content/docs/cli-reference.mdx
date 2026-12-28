@@ -177,12 +177,15 @@ herdr tab create [--workspace <workspace_id>] [--cwd PATH] [--label TEXT] [--env
 herdr tab get <tab_id>
 herdr tab focus <tab_id>
 herdr tab rename <tab_id> <label>
+herdr tab move <tab_id> <index>
 herdr tab close <tab_id>
 ```
 
 A tab is another terminal layout inside a workspace. Without `--workspace`, `tab create` uses the active workspace and fails if none exists. Its JSON response exposes `.result.tab.tab_id` and `.result.root_pane.pane_id`. Closing a workspace's last tab also closes the workspace, matching the TUI close-tab action. If `confirm_close` is enabled and closing the tab would also close a whole worktree group, `tab close` returns a `confirmation_required` error instead.
 
 Workspace and tab creation, and pane splitting, leave focus unchanged by default. `--focus` selects the new layout; `--no-focus` states the default explicitly. Without `--cwd`, new terminals follow the configured `terminal.new_cwd` policy, which follows the source pane or workspace by default. Each `--env KEY=VALUE` adds or replaces that variable in the new root shell.
+
+Hall: `tab move` moves a tab within its own workspace and prints the workspace's tab list in its new order (`.result.tabs`); the tab keeps its ID. `<index>` counts the workspace's tabs as they stand before the move: the tab goes before the tab now at `<index>`, so `0` puts it first and the tab count puts it last. Its own position, or the one after it, leaves the order as it is. An index above the tab count fails with `tab_move_failed`, an unknown tab with `tab_not_found`, and an index that is not a whole number of zero or more is a usage error.
 
 Hall: `--no-agent-resume` on `workspace create`, `tab create` and `worktree open` marks the root pane that call creates; `worktree open` marks the root pane of each workspace it opens (the worktree's, and the repo parent's when it opens that too). `worktree open` of a worktree already open creates no pane and marks nothing: the `root_pane` it returns is the pane already there, left unmarked. The mark is saved with the session. When the server starts again and restores the session, a marked pane is not recreated at all, and a tab or workspace left with no pane is not recreated either; the focus moves to the nearest tab or workspace kept, and the dropped pane, tab and workspace IDs are not handed out again. Unmarked panes restore as before, `session.resume_agents_on_restore` included. `pane get` and `pane list` (and the create responses' `root_pane`) show `"agent_resume": false` for a marked pane and leave the field out otherwise. A live handoff keeps marked panes, since their processes carry on. Reeve marks the pane of every hand it opens this way: see `docs/listing.md`.
 

@@ -295,6 +295,17 @@ fn tab_command() -> Command {
                 .arg(required("tab_id", "TAB_ID"))
                 .arg(required("label", "LABEL").num_args(1..)),
         )
+        .subcommand(
+            Command::new("move")
+                .about("Move a tab within its workspace")
+                .long_about(
+                    "Move a tab within its workspace. INDEX counts the workspace's tabs as they \
+                     stand before the move: the tab goes before the tab now at INDEX, so 0 puts \
+                     it first and the tab count puts it last.",
+                )
+                .arg(required("tab_id", "TAB_ID"))
+                .arg(required("index", "INDEX")),
+        )
         .subcommand(id_command("close", "tab_id", "Close a tab"))
 }
 
@@ -1205,6 +1216,35 @@ mod tests {
         assert!(String::from_utf8(help)
             .unwrap()
             .contains("Usage: hall agent rename <TARGET> <NAME>|--clear"));
+    }
+
+    #[test]
+    fn tab_move_takes_a_tab_and_an_index() {
+        assert!(super::command()
+            .try_get_matches_from(["herdr", "tab", "move", "w1:t2", "0"])
+            .is_ok());
+        for invalid in [
+            &["herdr", "tab", "move", "w1:t2"][..],
+            &["herdr", "tab", "move", "w1:t2", "0", "1"][..],
+        ] {
+            assert!(super::command().try_get_matches_from(invalid).is_err());
+        }
+
+        let mut help = Vec::new();
+        super::write_requested_help(
+            &[
+                "herdr".to_string(),
+                "tab".to_string(),
+                "move".to_string(),
+                "--help".to_string(),
+            ],
+            &mut help,
+            || {},
+        )
+        .unwrap();
+        let help = String::from_utf8(help).unwrap();
+        assert!(help.contains("Usage: hall tab move <TAB_ID> <INDEX>"));
+        assert!(help.contains("0 puts it first and the tab count puts it last"));
     }
 
     #[test]
