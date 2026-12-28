@@ -329,6 +329,73 @@ pub(super) fn reeve_tree(
     tree
 }
 
+/// Every tab in the sidebar's order, the walk the next and previous tab across workspaces
+/// keys (`prefix+)`, `prefix+(`) step through. With the reeve tree: each reeve's workspace
+/// in the tree's order, its reeve's own tab first, then its other tabs in tab-bar order; then
+/// the workspaces under `other`, in their order, each with its tabs in tab-bar order. Without
+/// the tree: herdr's workspace list with every worktree group open. Whether the sidebar shows
+/// changes nothing.
+pub(super) fn sidebar_tab_order<'a>(
+    snapshot: &'a ClientShellSnapshot,
+    tree: Option<&ReeveTree>,
+) -> Vec<&'a crate::protocol::ClientShellTab> {
+    let mut workspaces = Vec::<&str>::new();
+    // The tabs that come first in a workspace: the own tabs of its reeves, in the tree's order.
+    let mut leading = HashMap::<&str, Vec<&str>>::new();
+    match tree {
+        Some(tree) => {
+            for item in &tree.items {
+                let Some(workspace) = snapshot.workspaces.iter().find(|workspace| {
+                    item.workspace_id.as_deref() == Some(workspace.workspace_id.as_str())
+                }) else {
+                    continue;
+                };
+                let workspace_id = workspace.workspace_id.as_str();
+                match item.kind {
+                    ReeveTreeItemKind::Reeve { .. } => {
+                        if let Some(pane) = item.pane_id.as_deref().and_then(|pane_id| {
+                            snapshot.panes.iter().find(|pane| pane.pane_id == pane_id)
+                        }) {
+                            leading
+                                .entry(workspace_id)
+                                .or_default()
+                                .push(pane.tab_id.as_str());
+                        }
+                    }
+                    ReeveTreeItemKind::Workspace { .. } => {}
+                    ReeveTreeItemKind::Hand { .. } | ReeveTreeItemKind::Tab { .. } => continue,
+                }
+                if !workspaces.contains(&workspace_id) {
+                    workspaces.push(workspace_id);
+                }
+            }
+        }
+        None => {
+            workspaces.extend(
+                render::workspace_entries(snapshot, &HashSet::new())
+                    .iter()
+                    .filter_map(|entry| snapshot.workspaces.get(entry.index))
+                    .map(|workspace| workspace.workspace_id.as_str()),
+            );
+        }
+    }
+    let mut tabs = Vec::new();
+    for workspace_id in workspaces {
+        let first = leading.remove(workspace_id).unwrap_or_default();
+        for tab_id in &first {
+            if let Some(tab) = snapshot.tabs.iter().find(|tab| tab.tab_id == *tab_id) {
+                if !tabs.contains(&tab) {
+                    tabs.push(tab);
+                }
+            }
+        }
+        tabs.extend(snapshot.tabs.iter().filter(|tab| {
+            tab.workspace_id == workspace_id && !first.contains(&tab.tab_id.as_str())
+        }));
+    }
+    tabs
+}
+
 fn text_width(text: &str) -> usize {
     unicode_width::UnicodeWidthStr::width(text)
 }

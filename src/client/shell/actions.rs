@@ -1044,6 +1044,34 @@ impl ClientShellState {
                     tab_id: tabs[next].tab_id.clone(),
                 }))
             }
+            // hall: browser style, the next or previous tab of every workspace in the sidebar's
+            // order, round from the last to the first.
+            KeybindAction::PreviousTabAcrossWorkspaces | KeybindAction::NextTabAcrossWorkspaces => {
+                let tree = self.current_reeve_tree();
+                let tabs = super::reeve_tree::sidebar_tab_order(snapshot, tree.as_ref());
+                if tabs.is_empty() {
+                    return None;
+                }
+                let current = focused_tab
+                    .as_deref()
+                    .and_then(|focused| tabs.iter().position(|tab| tab.tab_id == focused));
+                let previous = action == KeybindAction::PreviousTabAcrossWorkspaces;
+                let next = match current {
+                    Some(current) => (current as isize + if previous { -1 } else { 1 })
+                        .rem_euclid(tabs.len() as isize)
+                        as usize,
+                    None if previous => tabs.len() - 1,
+                    None => 0,
+                };
+                let tab_id = tabs[next].tab_id.clone();
+                let workspace_id = tabs[next].workspace_id.clone();
+                // The tree keeps its own scroll; herdr's list scrolls to the workspace as its
+                // next workspace key does.
+                if tree.is_none() {
+                    self.reveal_workspace(&workspace_id);
+                }
+                Some(Method::TabFocus(TabTarget { tab_id }))
+            }
             KeybindAction::MoveTabPrevious | KeybindAction::MoveTabNext => {
                 let tabs = snapshot
                     .tabs

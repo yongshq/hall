@@ -46,9 +46,12 @@ Tabs:
 | Action | Key |
 | --- | --- |
 | Next / previous tab | `prefix+n` / `prefix+p` |
+| Next / previous tab, any workspace | `prefix+)` / `prefix+(` |
 | Jump to tab 1–9 | `prefix+1..9` |
 | Rename tab | `prefix+shift+t` |
 | Close tab | `prefix+shift+x` |
+
+`prefix+)` and `prefix+(` step through every tab across workspaces, in the sidebar's order: with the reeve tree, each reeve's workspace in the tree's order (the reeve's own tab, then the workspace's other tabs, its hands among them, in tab-bar order), then the workspaces under "other", each with its tabs in tab-bar order. From a workspace's last tab, `prefix+)` goes to the first tab of the next workspace, and from the very last tab back to the very first; `prefix+(` walks the same order backwards. The walk is the same with the sidebar hidden. `prefix+n` and `prefix+p` still stay within one workspace. The keys are `keys.next_tab_across_workspaces` and `keys.previous_tab_across_workspaces`.
 
 Workspaces and session:
 

@@ -422,3 +422,19 @@ Plain `d` and `u` in the Changes panel scroll the preview half a page down and u
 | `src/client/shell/changes_render.rs` | The list's footer names `d/u` where it named `^d/^u`. |
 | `src/client/shell/tests/changes.rs` | Tests `d` and `u` from the list and the preview, filtered, typed into the query, and that `ctrl+d` and `ctrl+u` still scroll. |
 | `docs/next/website/src/content/docs/keyboard.mdx` | `d`/`u` beside `ctrl+d`/`ctrl+u` in the list and the preview; the query line types them. |
+
+## Next and previous tab across workspaces (2026-12-28)
+
+`prefix+)` and `prefix+(` (tmux's next and previous session keys) step to the next and previous tab across workspaces in the sidebar's order (with the reeve tree, its order; without it, herdr's workspace list), round from the last tab to the first. Hall's own `src/client/shell/reeve_tree.rs` gives the order and `src/client/shell/tests/tab_across_workspaces.rs` tests it.
+
+| File | Change |
+|---|---|
+| `src/config/model.rs` | `keys.next_tab_across_workspaces` (default `prefix+)`) and `keys.previous_tab_across_workspaces` (default `prefix+(`). |
+| `src/config/keybinds.rs` | The two bindings; a test of their defaults, that the default keymap has no clash, that `(` and `)` after the prefix, legacy and kitty, reach them and not switch tab, and that they have no direct key. |
+| `src/input/keybindings.rs` | `KeybindAction::NextTabAcrossWorkspaces` and `PreviousTabAcrossWorkspaces`. |
+| `src/input/keybind_help.rs` | Their rows in the keybind help. |
+| `src/client/shell/actions.rs` | The two actions focus the next or previous tab in the sidebar's order. |
+| `src/client/shell/tests/mod.rs` | The `tab_across_workspaces` tests. |
+| `src/main.rs` | The default config text lists the two keys. |
+| `docs/next/website/src/data/config-reference.json` | The two keys. |
+| `docs/next/website/src/content/docs/keyboard.mdx` | Their row in the tabs table and the order they walk. |

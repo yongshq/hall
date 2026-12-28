@@ -399,6 +399,12 @@ pub struct KeysConfig {
     pub previous_tab: BindingConfig,
     /// Select the next tab. Default: "prefix+n".
     pub next_tab: BindingConfig,
+    /// hall: select the previous tab across workspaces, in the sidebar's order.
+    /// Default: "prefix+(".
+    pub previous_tab_across_workspaces: BindingConfig,
+    /// hall: select the next tab across workspaces, in the sidebar's order.
+    /// Default: "prefix+)".
+    pub next_tab_across_workspaces: BindingConfig,
     /// Move the active tab one position toward the front. Unset by default.
     pub move_tab_previous: BindingConfig,
     /// Move the active tab one position toward the back. Unset by default.
@@ -535,6 +541,10 @@ pub(crate) struct KeysConfigOverlay {
     #[serde(skip_serializing_if = "Option::is_none")]
     next_tab: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    previous_tab_across_workspaces: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_tab_across_workspaces: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     move_tab_previous: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     move_tab_next: Option<BindingConfig>,
@@ -653,6 +663,8 @@ impl<'de> Deserialize<'de> for KeysConfig {
         apply_field!(rename_tab);
         apply_field!(previous_tab);
         apply_field!(next_tab);
+        apply_field!(previous_tab_across_workspaces);
+        apply_field!(next_tab_across_workspaces);
         apply_field!(move_tab_previous);
         apply_field!(move_tab_next);
         apply_field!(switch_tab);
@@ -759,6 +771,14 @@ impl KeysConfig {
         copy_effective_action_field!(rename_tab, keybinds.rename_tab);
         copy_effective_action_field!(previous_tab, keybinds.previous_tab);
         copy_effective_action_field!(next_tab, keybinds.next_tab);
+        copy_effective_action_field!(
+            previous_tab_across_workspaces,
+            keybinds.previous_tab_across_workspaces
+        );
+        copy_effective_action_field!(
+            next_tab_across_workspaces,
+            keybinds.next_tab_across_workspaces
+        );
         copy_effective_action_field!(move_tab_previous, keybinds.move_tab_previous);
         copy_effective_action_field!(move_tab_next, keybinds.move_tab_next);
         copy_effective_indexed_field!(switch_tab, keybinds.switch_tab);
@@ -1187,6 +1207,10 @@ impl Default for KeysConfig {
             rename_tab: BindingConfig::one("prefix+shift+t"),
             previous_tab: BindingConfig::one("prefix+p"),
             next_tab: BindingConfig::one("prefix+n"),
+            // hall: every tab across workspaces in the sidebar's order, on the keys tmux gives
+            // its next and previous session.
+            previous_tab_across_workspaces: BindingConfig::one("prefix+("),
+            next_tab_across_workspaces: BindingConfig::one("prefix+)"),
             move_tab_previous: BindingConfig::empty(),
             move_tab_next: BindingConfig::empty(),
             switch_tab: BindingConfig::one("prefix+1..9"),

@@ -226,3 +226,5 @@ mod quick_switch;
 mod reeve_alerts;
 mod reeve_tree;
 mod startup_overlays;
+// hall: the next and previous tab across workspaces, prefix+) and prefix+(.
+mod tab_across_workspaces;

@@ -36,6 +36,9 @@ pub(crate) enum KeybindAction {
     RenameTab,
     PreviousTab,
     NextTab,
+    // hall: the next or previous tab across workspaces, in the sidebar's order.
+    PreviousTabAcrossWorkspaces,
+    NextTabAcrossWorkspaces,
     MoveTabPrevious,
     MoveTabNext,
     CloseTab,
@@ -118,6 +121,14 @@ pub(crate) fn resolve_non_indexed_action(
         (&keybinds.rename_tab, KeybindAction::RenameTab),
         (&keybinds.previous_tab, KeybindAction::PreviousTab),
         (&keybinds.next_tab, KeybindAction::NextTab),
+        (
+            &keybinds.previous_tab_across_workspaces,
+            KeybindAction::PreviousTabAcrossWorkspaces,
+        ),
+        (
+            &keybinds.next_tab_across_workspaces,
+            KeybindAction::NextTabAcrossWorkspaces,
+        ),
         (&keybinds.move_tab_previous, KeybindAction::MoveTabPrevious),
         (&keybinds.move_tab_next, KeybindAction::MoveTabNext),
         (&keybinds.close_tab, KeybindAction::CloseTab),

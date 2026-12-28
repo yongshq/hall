@@ -342,6 +342,8 @@ pub struct Keybinds {
     pub rename_tab: ActionKeybinds,
     pub previous_tab: ActionKeybinds,
     pub next_tab: ActionKeybinds,
+    pub previous_tab_across_workspaces: ActionKeybinds,
+    pub next_tab_across_workspaces: ActionKeybinds,
     pub move_tab_previous: ActionKeybinds,
     pub move_tab_next: ActionKeybinds,
     pub switch_tab: Vec<IndexedKeybind>,
@@ -512,6 +514,8 @@ impl Config {
             rename_tab: empty_action!(),
             previous_tab: empty_action!(),
             next_tab: empty_action!(),
+            previous_tab_across_workspaces: empty_action!(),
+            next_tab_across_workspaces: empty_action!(),
             move_tab_previous: empty_action!(),
             move_tab_next: empty_action!(),
             switch_tab: Vec::new(),
@@ -651,6 +655,16 @@ impl Config {
             apply_action!(keybinds.rename_tab, rename_tab, source);
             apply_action!(keybinds.previous_tab, previous_tab, source);
             apply_action!(keybinds.next_tab, next_tab, source);
+            apply_action!(
+                keybinds.previous_tab_across_workspaces,
+                previous_tab_across_workspaces,
+                source
+            );
+            apply_action!(
+                keybinds.next_tab_across_workspaces,
+                next_tab_across_workspaces,
+                source
+            );
             apply_action!(keybinds.move_tab_previous, move_tab_previous, source);
             apply_action!(keybinds.move_tab_next, move_tab_next, source);
             apply_indexed!(
@@ -1622,6 +1636,81 @@ next_tab = "prefix+n"
                 BindingTrigger::Prefix((KeyCode::Char('d'), KeyModifiers::empty())),
             ]
         );
+    }
+
+    #[test]
+    fn tab_across_workspaces_defaults_to_prefix_parens() {
+        let config = Config::default();
+        // No default binding is lost to a clash: the registry would report it here.
+        assert!(
+            config.collect_diagnostics().is_empty(),
+            "{:?}",
+            config.collect_diagnostics()
+        );
+        let kb = config.keybinds();
+        assert_eq!(
+            binding_triggers(&kb.next_tab_across_workspaces),
+            vec![BindingTrigger::Prefix((
+                KeyCode::Char(')'),
+                KeyModifiers::empty()
+            ))]
+        );
+        assert_eq!(
+            binding_triggers(&kb.previous_tab_across_workspaces),
+            vec![BindingTrigger::Prefix((
+                KeyCode::Char('('),
+                KeyModifiers::empty()
+            ))]
+        );
+        // After the prefix, `(` and `)` as a terminal reports them, legacy and kitty (the
+        // number key with shift and the shifted codepoint), reach the walk and nothing else:
+        // not switch tab 9 on shift+9, not any other prefix binding.
+        let resolve = |key: TerminalKey| match crate::input::resolve_prefix_binding(&kb, &key) {
+            Some(crate::input::KeybindMatch::Action(action)) => Some(action),
+            _ => None,
+        };
+        for (number, symbol, action) in [
+            (
+                '0',
+                ')',
+                crate::input::KeybindAction::NextTabAcrossWorkspaces,
+            ),
+            (
+                '9',
+                '(',
+                crate::input::KeybindAction::PreviousTabAcrossWorkspaces,
+            ),
+        ] {
+            for key in [
+                TerminalKey::new(KeyCode::Char(symbol), KeyModifiers::empty()),
+                TerminalKey::new(KeyCode::Char(symbol), KeyModifiers::SHIFT),
+                TerminalKey::new(KeyCode::Char(number), KeyModifiers::SHIFT)
+                    .with_shifted_codepoint(symbol as u32),
+            ] {
+                assert_eq!(resolve(key.clone()), Some(action), "{key:?}");
+            }
+        }
+        // prefix+9 is still switch tab 9, and prefix+0 still nothing.
+        assert_eq!(
+            resolve(TerminalKey::new(KeyCode::Char('9'), KeyModifiers::empty())),
+            Some(crate::input::KeybindAction::SwitchTab(8))
+        );
+        assert_eq!(
+            resolve(TerminalKey::new(KeyCode::Char('0'), KeyModifiers::empty())),
+            None
+        );
+        // No direct key: ctrl+tab and ctrl+shift+tab are left to the terminal and the pane.
+        for key in [
+            TerminalKey::new(KeyCode::Tab, KeyModifiers::CONTROL),
+            TerminalKey::new(KeyCode::Tab, KeyModifiers::CONTROL | KeyModifiers::SHIFT),
+            TerminalKey::new(KeyCode::Char(')'), KeyModifiers::empty()),
+            TerminalKey::new(KeyCode::Char('('), KeyModifiers::empty()),
+        ] {
+            assert!(
+                crate::input::resolve_direct_binding(&kb, &key).is_none(),
+                "{key:?}"
+            );
+        }
     }
 
     #[test]
