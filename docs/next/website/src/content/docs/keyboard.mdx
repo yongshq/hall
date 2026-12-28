@@ -68,7 +68,7 @@ Quick switch works like a browser's tab search. `cmd+shift+a` or `ctrl+shift+a` 
 
 - Ghostty on macOS passes `cmd+shift+a` and `ctrl+shift+a` through, but Ghostty on Linux binds `ctrl+shift+a` to select all, so add `keybind = ctrl+shift+a=unbind` to your Ghostty config there.
 - kitty binds `ctrl+shift+a` (`kitty_mod+a`) by default as the start of its background opacity sequences (`kitty_mod+a>m` and the rest), so it holds the key back until you press another one. Add `map kitty_mod+a` to `kitty.conf` to unmap it.
-- Windows Terminal (native or WSL) does not pass `ctrl+shift+a` through as its own key. Have it send `prefix+a` instead: open Settings > Open JSON file and add this to the `"actions"` list:
+- Windows Terminal under WSL does not pass `ctrl+shift+a` through as its own key. Have it send `prefix+a` instead: open Settings > Open JSON file and add this to the `"actions"` list:
 
   ```json
   { "command": { "action": "sendInput", "input": "\u0002a" }, "keys": "ctrl+shift+a" }

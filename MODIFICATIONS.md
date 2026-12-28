@@ -370,4 +370,4 @@ How to send quick switch from `ctrl+shift+a` in Windows Terminal.
 
 | File | Change |
 |---|---|
-| `docs/next/website/src/content/docs/keyboard.mdx` | Windows Terminal does not pass `ctrl+shift+a` through as its own key; a `sendInput` action in its settings JSON sends `prefix+a` instead. |
+| `docs/next/website/src/content/docs/keyboard.mdx` | Windows Terminal under WSL does not pass `ctrl+shift+a` through as its own key; a `sendInput` action in its settings JSON sends `prefix+a` instead. |
