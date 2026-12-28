@@ -1302,16 +1302,16 @@ pub(crate) fn scan(request: &ChangesScanRequest) -> Vec<ChangeSet> {
     let mut roots: Vec<(PathBuf, Option<String>)> = Vec::new();
     for folder in &request.folders {
         // A `.git` there that cannot be read is a set git failed to read, in the folder's
-        // own name, not a folder with no repository.
-        let (root, failed) = match repo_root(folder) {
-            Ok(Some(root)) => (root, None),
-            Ok(None) => continue,
-            Err((root, reason)) => (root, Some(reason)),
-        };
-        if roots.iter().any(|(seen, _)| *seen == root) || exclude.contains(&root) {
-            continue;
+        // own name, not a folder with no repository. The repository git finds past it, as git
+        // itself does, is a set of its own beside it.
+        let (root, unreadable) = repo_roots(folder);
+        let failed = unreadable.map(|(dir, reason)| (dir, Some(reason)));
+        for (root, failed) in failed.into_iter().chain(root.map(|root| (root, None))) {
+            if roots.iter().any(|(seen, _)| *seen == root) || exclude.contains(&root) {
+                continue;
+            }
+            roots.push((root, failed));
         }
-        roots.push((root, failed));
     }
     for (root, failed) in roots {
         let read = match failed {
@@ -1333,6 +1333,17 @@ pub(crate) fn scan(request: &ChangesScanRequest) -> Vec<ChangeSet> {
 /// folder it may not read), since git takes that as no repository and the folder's changes
 /// would read as none. Only what is not there at all is no repository.
 fn repo_root(start: &Path) -> Result<Option<PathBuf>, (PathBuf, String)> {
+    match repo_roots(start) {
+        (_, Some(unreadable)) => Err(unreadable),
+        (root, None) => Ok(root),
+    }
+}
+
+/// The repository `start` is in, as `git_status_cache_key` finds it, and the nearest `.git`
+/// below it, on the way up from `start`, that is there but cannot be read, with the folder
+/// that holds it and why. Git passes over that `.git` to the repository above, so a folder
+/// in a nested repository it may not read gives both.
+fn repo_roots(start: &Path) -> (Option<PathBuf>, Option<(PathBuf, String)>) {
     let root = crate::workspace::git_status_cache_key(start);
     let mut current = if start.is_dir() {
         Some(start)
@@ -1347,11 +1358,14 @@ fn repo_root(start: &Path) -> Result<Option<PathBuf>, (PathBuf, String)> {
             break;
         }
         if let Some(reason) = unreadable_git(dir) {
-            return Err((crate::worktree::canonical_or_original(dir), reason));
+            return (
+                root,
+                Some((crate::worktree::canonical_or_original(dir), reason)),
+            );
         }
         current = dir.parent();
     }
-    Ok(root)
+    (root, None)
 }
 
 /// Why the `.git` in `dir` is there but cannot be read: it, the `gitdir:` file it is or the
@@ -1594,14 +1608,21 @@ type WorktreeFiles = (ChangeSource, Vec<ChangedFile>, String);
 /// path, and the commit HEAD names (none before the first); none when it has no edit, an error
 /// when git fails (an index it cannot read, say), which is not the same.
 /// Untracked files' line counts are left to `fill_untracked_counts`, so only those listed are
-/// read.
+/// read. A repository with no working tree (a bare one) has no edits: none, not a failure.
 fn worktree_files(root: &Path) -> Result<Option<WorktreeFiles>, String> {
-    let porcelain = git_capped(
+    if crate::workspace::git_worktree_info(root).is_some_and(|info| info.is_bare) {
+        return Ok(None);
+    }
+    let porcelain = match git_capped(
         root,
         &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
         MAX_LIST_BYTES,
-    )?
-    .0;
+    ) {
+        Ok((porcelain, _)) => porcelain,
+        // Bare by a spelling the look above does not read (`core.bare = 1`, say).
+        Err(reason) if reason.contains("must be run in a work tree") => return Ok(None),
+        Err(reason) => return Err(reason),
+    };
     let entries = parse_porcelain(&porcelain);
     if entries.is_empty() {
         return Ok(None);
@@ -2882,6 +2903,99 @@ mod tests {
             ..ChangesScanRequest::default()
         });
         assert!(none.is_empty(), "{none:?}");
+    }
+
+    #[test]
+    fn a_repository_with_no_working_tree_is_no_set_and_no_failure() {
+        // The third review's live case: a pane standing in a bare repository. It has no
+        // working tree, so no edits: no set, as on main, never a `cannot read` that no read
+        // ever clears.
+        let base = fixture("bare");
+        let repo = repo(&base.0);
+        let bare = base.0.join("bare.git");
+        run(
+            &base.0,
+            &[
+                "clone",
+                "--quiet",
+                "--bare",
+                repo.to_str().unwrap(),
+                bare.to_str().unwrap(),
+            ],
+        );
+        // Bare by a spelling the look at its config does not read (`1` for `true`): git's own
+        // words say so.
+        let spelled = base.0.join("spelled");
+        std::fs::create_dir_all(&spelled).unwrap();
+        run(&spelled, &["init", "--quiet", "-b", "main"]);
+        write(&spelled, "notes.txt", b"edited\n");
+        run(&spelled, &["config", "core.bare", "1"]);
+        assert!(!crate::workspace::git_worktree_info(&spelled).is_some_and(|info| info.is_bare));
+        for folder in [bare.clone(), bare.join("refs"), spelled.clone()] {
+            let sets = scan(&ChangesScanRequest {
+                generation: 1,
+                folders: vec![folder.clone(), repo.clone()],
+                ..ChangesScanRequest::default()
+            });
+            assert!(sets.is_empty(), "{}: {sets:?}", folder.display());
+        }
+        // Beside a repository with an edit, that one shows as ever.
+        write(&repo, "src/lib.rs", b"edited\n");
+        let sets = scan(&ChangesScanRequest {
+            generation: 1,
+            folders: vec![bare, spelled, repo.clone()],
+            ..ChangesScanRequest::default()
+        });
+        assert_eq!(sets.len(), 1, "{sets:?}");
+        assert_eq!(sets[0].key, format!("folder:{}", repo.display()));
+        assert_eq!(sets[0].failed, None);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_nested_repository_git_cannot_read_fails_beside_the_repository_git_finds_past_it() {
+        // The third review's live case: a pane in `outer/vendor/inner`, whose `.git` cannot be
+        // read, in a healthy `outer` with an edit. Git passes over `inner` and reports `outer`:
+        // the panel shows both, `inner` failed and `outer` with its edit.
+        let base = fixture("nested");
+        let outer = repo(&base.0);
+        write(&outer, "src/lib.rs", b"edited\n");
+        let inner = outer.join("vendor/inner");
+        std::fs::create_dir_all(&inner).unwrap();
+        run(&inner, &["init", "--quiet", "-b", "main"]);
+        let git = Unreadable::new(inner.join(".git"));
+        if std::fs::read_dir(&git.0).is_ok() {
+            // Run as root: nothing is unreadable.
+            return;
+        }
+        let request = ChangesScanRequest {
+            generation: 1,
+            folders: vec![inner.clone()],
+            ..ChangesScanRequest::default()
+        };
+        let sets = scan(&request);
+        let keys: Vec<_> = sets.iter().map(|set| set.key.clone()).collect();
+        assert_eq!(
+            keys,
+            vec![
+                format!("folder:{}", inner.display()),
+                format!("folder:{}", outer.display()),
+            ],
+            "{sets:?}"
+        );
+        let failed = sets[0].failed.as_deref().expect("inner fails");
+        assert_eq!(short_reason(failed), "Permission denied", "{failed}");
+        assert_eq!(sets[1].failed, None);
+        let paths: Vec<_> = sets[1]
+            .files
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect();
+        assert_eq!(paths, vec!["src/lib.rs"], "outer's edit, as git reports it");
+        // Read again with `inner` put back: no failure is left.
+        drop(git);
+        let sets = scan(&request);
+        assert!(sets.iter().all(|set| set.failed.is_none()), "{sets:?}");
     }
 
     #[test]

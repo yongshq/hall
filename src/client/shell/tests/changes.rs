@@ -3251,19 +3251,47 @@ fn a_repository_whose_git_cannot_be_read_keeps_its_last_good_entry_stale() {
     let panel = panel_text(&mut state);
     assert!(!panel.contains("no changes in this hall"), "{panel}");
     assert!(panel.contains("M notes.txt"), "{panel}");
-    // Failing again, past the threshold its age shows, with no `r to refresh`: `r` reads it
-    // no better.
+    // Failing again, past the threshold its age shows, still with `r to refresh`: the cause
+    // may be gone by the time `r` is pressed (a mode put back, a git that failed to start).
     own_read(&mut state, 35);
     tick(&mut state, start + std::time::Duration::from_secs(40));
     let panel = panel_text(&mut state);
-    assert!(panel.contains("read 40s ago"), "{panel}");
-    assert!(!panel.contains("r to refresh"), "{panel}");
+    assert!(panel.contains("read 40s ago, r to refresh"), "{panel}");
     drop(back);
     own_read(&mut state, 46);
     let changes = changes_of(&state);
     assert_eq!(changes.sets[0].failed, None);
     assert_eq!(changes.error, None);
     assert!(!panel_text(&mut state).contains("stale"));
+}
+
+#[test]
+fn a_pane_in_a_bare_repository_gives_no_set_and_no_failure() {
+    // The third review's live case: a pane standing in a bare repository, beside one with an
+    // edit. The bare one has no working tree: no set, no `cannot read`, and the age keeps its
+    // `r to refresh`.
+    let repo = repo_with_an_edit("bare-beside");
+    let bare = PathBuf::from(format!("{}-bare.git", repo.0.display()));
+    let _bare = TempRepo(bare.clone());
+    git_in(
+        &repo.0,
+        &["clone", "--quiet", "--bare", ".", bare.to_str().unwrap()],
+    );
+    let folder = repo.0.to_str().unwrap().to_owned();
+    let bare_folder = bare.to_str().unwrap().to_owned();
+    let mut state = opened_on(&[&bare_folder, &folder]);
+    press(&mut state, b"\x1b");
+    let start = changes_of(&state).read_at.expect("read");
+    let changes = changes_of(&state);
+    assert_eq!(changes.sets.len(), 1, "{:?}", changes.sets);
+    assert_eq!(changes.sets[0].failed, None);
+    assert_eq!(changes.error, None);
+    assert_eq!(paths_shown(&state), vec!["notes.txt"]);
+    // Past the threshold with no read in: the age shows with its hint, and no failure.
+    tick(&mut state, start + std::time::Duration::from_secs(40));
+    let panel = panel_text(&mut state);
+    assert!(panel.contains("read 40s ago, r to refresh"), "{panel}");
+    assert!(!panel.contains("cannot read"), "{panel}");
 }
 
 #[test]

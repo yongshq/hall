@@ -149,16 +149,10 @@ pub(crate) fn render_changes_panel(
         body.height -= 1;
     }
     // A read older than the panel reads on its own says how old it is, right under the
-    // header, and its list is dimmed: what it shows may be long gone. With a set git cannot
-    // read, `r` reads it no better, so the hint is left out.
+    // header, and its list is dimmed: what it shows may be long gone.
     if let Some(age) = o.age.as_deref().filter(|_| body.height > 1) {
-        let refresh = if o.sets.iter().any(|set| set.failed.is_some()) {
-            ""
-        } else {
-            ", r to refresh"
-        };
         let forms = [
-            format!(" read {age} ago{refresh}"),
+            format!(" read {age} ago, r to refresh"),
             format!(" read {age} ago"),
             format!(" {age} ago"),
         ];
@@ -1558,9 +1552,12 @@ mod tests {
         );
         // The listing's note is not hidden by the stale word: it has a row of its own.
         assert!(rows[2].contains("the listing names no errand"), "{rows:#?}");
-        // `r` reads an unreadable set no better: the age gives no such hint.
-        assert!(rows[3].contains("read 1h 20m ago"), "{rows:#?}");
-        assert!(!rows[3].contains("r to refresh"), "{rows:#?}");
+        // The hint stays beside a set that cannot be read: what kept it from being read may
+        // be gone by now.
+        assert!(
+            rows[3].contains("read 1h 20m ago, r to refresh"),
+            "{rows:#?}"
+        );
         assert!(rows[row("wt: uncommitted")].contains("· stale"));
         assert!(dim(row("wt: uncommitted")) && dim(row("notes.txt")));
         assert!(!dim(row("ok: uncommitted")) && !dim(row("fresh.txt")));
