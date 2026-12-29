@@ -1513,7 +1513,7 @@
           "key": "changes.scope",
           "type": "enum",
           "default": "\"follow\"",
-          "description": "hall: which sets the Changes panel lists. `follow`: those of what the focused pane works on, live as the focus moves (a hand's pane its errand's set, a reeve's pane its errands' sets, any other pane in an errand's copy that errand's set, any other pane the repositories its folder is in). `all`: every set. `a` in the panel switches between them, and the switch stays until `a` again.",
+          "description": "hall: which sets the Changes panel lists. `follow`: those of what the focused pane works on, live as the focus moves (a hand's pane its errand's set, a reeve's pane its errands' sets, any other pane in an errand's copy that errand's set, any other pane the repositories its folder is in). `all`: every set. `a` in the panel switches between them, and the switch stays until `a` again or the panel hides.",
           "values": [
             "follow",
             "all"

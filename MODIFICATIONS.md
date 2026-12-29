@@ -469,7 +469,7 @@ In navigate mode (`prefix+w`), `j` and `k` walk the reeve tree beside `↓` and 
 
 ## Changes panel scope (2026-12-28)
 
-The Changes panel lists, by default, only the sets of what the focused pane works on (its errand, its reeve's errands, the errand whose copy it stands in, or its folder's repositories), live as the focus moves; `a` switches to every set and back.
+The Changes panel lists, by default, only the sets of what the focused pane works on (its errand, its reeve's errands, the errand whose copy it stands in, or its folder's repositories), live as the focus moves; `a` switches to every set and back, until the panel hides.
 
 | File | Change |
 |---|---|
@@ -479,4 +479,4 @@ The Changes panel lists, by default, only the sets of what the focused pane work
 | `src/client/shell/config.rs` | Reads `[changes] scope` at start and on every reload. |
 | `src/client/shell/composition.rs` | Resolves the panel's view from the pane focused before it draws. |
 | `docs/next/website/src/data/config-reference.json` | `changes.scope`, an enum of `follow` and `all`. |
-| `docs/next/website/src/content/docs/keyboard.mdx` | The list follows the pane focused (a pane in an errand's copy shows that errand's set), says what it shows, and `a` shows every set until `a` again. |
+| `docs/next/website/src/content/docs/keyboard.mdx` | The list follows the pane focused (a pane in an errand's copy shows that errand's set), says what it shows, and `a` shows every set until `a` again or the panel hides. |

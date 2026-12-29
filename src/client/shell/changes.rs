@@ -166,8 +166,8 @@ pub(crate) struct ClientChangesPanel {
     /// A diff line the preview scrolls to once the selected file's diff is laid out: the first
     /// match of a file selected under a filter, or the match `n` and `N` went to.
     pub(crate) diff_target: Option<usize>,
-    /// The scope `a` switched to, kept across focus changes until switched back; none while
-    /// the list shows as `[changes] scope` says.
+    /// The scope `a` switched to, kept across focus changes until switched back or the panel
+    /// hides; none while the list shows as `[changes] scope` says.
     pub(crate) scope: Option<ChangesScope>,
     /// The sets the list shows, resolved from the scope and the pane followed at each frame,
     /// key and tick (`sync_changes_view`).
@@ -605,7 +605,7 @@ impl ClientShellState {
         true
     }
 
-    /// `a`: follow or all, the other one, kept until `a` again.
+    /// `a`: follow or all, the other one, kept until `a` again or the panel hides.
     fn toggle_changes_scope(&mut self, outcome: &mut ClientShellInput) {
         self.changes.scope = Some(self.changes_scope().other());
         outcome.repaint = true;
@@ -666,6 +666,9 @@ impl ClientShellState {
         self.set_changes_visible(false, outcome);
         // Hidden, the panel keeps no diff and no index: the next show reads git again.
         self.changes.forget_search();
+        // The scope `a` switched to lasts while the panel shows: the next show starts at
+        // `[changes] scope`'s (decision 80, D1).
+        self.changes.scope = None;
         // Nor does it read on its own: no look, no timer, no read waiting, and its own read
         // under way, if one is, scans nothing when the server's panes come.
         self.changes.auto = None;

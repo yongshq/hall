@@ -1109,9 +1109,9 @@ pub struct ChangesConfig {
     /// for edits that change no git file (a commit, a `git add` or a checkout reads again within
     /// a second). 0 turns the timer off. Default: 10000.
     pub refresh_interval_ms: u64,
-    /// Which sets the Changes panel lists at start: `follow`, those of what the focused pane
+    /// Which sets the Changes panel lists when it shows: `follow`, those of what the focused pane
     /// works on (its errand, its reeve's errands, the errand whose copy it stands in, or its
-    /// folder's repository), or `all`. `a` in the panel switches between them. Default: follow.
+    /// folder's repository), or `all`. `a` in the panel switches between them until it hides. Default: follow.
     pub scope: ChangesScopeConfig,
 }
 

@@ -3753,6 +3753,48 @@ fn a_switches_to_all_and_all_stays_across_focus_changes_until_a_again() {
 }
 
 #[test]
+fn the_scope_a_switched_to_lasts_until_the_panel_hides() {
+    let mut state = following(scope_sets());
+    press(&mut state, CTRL_SHIFT_G);
+    press(&mut state, b"a");
+    let screen = screen_at(&mut state, WIDE);
+    assert_eq!(changes_of(&state).view, ChangesView::All);
+    assert_eq!(listed_sets(&screen).len(), 4, "{screen}");
+
+    // Hidden and shown again: back to `[changes] scope`'s, follow.
+    press(&mut state, CTRL_SHIFT_G);
+    assert!(!changes_of(&state).visible);
+    assert_eq!(changes_of(&state).scope, None);
+    press(&mut state, CTRL_SHIFT_G);
+    let screen = screen_at(&mut state, WIDE);
+    assert_eq!(state.changes_scope(), ChangesScope::Follow);
+    assert_eq!(changes_of(&state).view, ChangesView::Reeve("ansel".into()));
+    assert!(screen.contains(" This reeve: ansel"), "{screen}");
+}
+
+#[test]
+fn under_scope_all_a_hide_and_show_is_all_again() {
+    let mut state = super::reeve_tree::reeve_state(super::reeve_tree::listing());
+    state.config.changes_scope = ChangesScope::All;
+    frame_at(&mut state, WIDE);
+    let open = press(&mut state, CTRL_SHIFT_G);
+    let generation = answer_pane_list(&mut state, &open, &[]).generation;
+    state.receive_changes_scan(generation, scope_sets());
+    assert_eq!(changes_of(&state).view, ChangesView::All);
+    // `a` follows while the panel shows.
+    press(&mut state, b"a");
+    assert_eq!(changes_of(&state).view, ChangesView::Reeve("ansel".into()));
+
+    // Hidden and shown again: all, as configured.
+    press(&mut state, CTRL_SHIFT_G);
+    press(&mut state, CTRL_SHIFT_G);
+    let screen = screen_at(&mut state, WIDE);
+    assert_eq!(state.changes_scope(), ChangesScope::All);
+    assert_eq!(changes_of(&state).view, ChangesView::All);
+    assert_eq!(listed_sets(&screen).len(), 4, "{screen}");
+}
+
+#[test]
 fn the_selected_file_stays_when_the_view_still_shows_it() {
     let mut state = following(scope_sets());
     let open = press(&mut state, CTRL_SHIFT_G);
