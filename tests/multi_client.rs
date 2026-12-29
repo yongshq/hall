@@ -107,6 +107,7 @@ fn spawn_server(config: &Path, runtime: &Path, api: &Path) -> SpawnedHerdr {
     cmd.env_remove("HALL_CLIENT_SOCKET_PATH");
     cmd.env("SHELL", "/bin/sh");
     cmd.env("HISTFILE", "/dev/null");
+    cmd.env("HOME", support::test_home(config));
     cmd.env_remove("HALL_ENV");
     let child = pair.slave.spawn_command(cmd).unwrap();
     register_spawned_herdr_pid(child.process_id());
@@ -136,6 +137,7 @@ fn spawn_client(config: &Path, runtime: &Path, api: &Path) -> SpawnedHerdr {
     cmd.env_remove("HALL_CLIENT_SOCKET_PATH");
     cmd.env("SHELL", "/bin/sh");
     cmd.env("HISTFILE", "/dev/null");
+    cmd.env("HOME", support::test_home(config));
     cmd.env_remove("HALL_ENV");
     let child = pair.slave.spawn_command(cmd).unwrap();
     register_spawned_herdr_pid(child.process_id());

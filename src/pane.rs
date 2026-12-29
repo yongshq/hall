@@ -136,14 +136,17 @@ impl PaneLaunchEnv {
 }
 
 fn apply_pane_launch_env(cmd: &mut CommandBuilder, launch_env: &PaneLaunchEnv) {
-    // A test's pane shell runs with the real HOME: on exit bash would rewrite
-    // `~/.bash_history` with the test's commands. zsh takes its history file
-    // from ZDOTDIR instead (macOS's /etc/zshrc sets HISTFILE from it), which
-    // also keeps the user's own zsh startup files out of test panes.
+    // A test's pane shell gets a home folder of its own: a login bash would
+    // source the user's `~/.profile`, which may point HISTFILE back at
+    // `~/.bash_history`, and rewrite it on exit. zsh takes its history file
+    // from ZDOTDIR (macOS's /etc/zshrc sets HISTFILE from it), so ZDOTDIR goes
+    // there too, which keeps the user's own zsh startup files out of test
+    // panes.
     #[cfg(test)]
     {
+        cmd.env("HOME", test_shell_home());
         cmd.env("HISTFILE", "/dev/null");
-        cmd.env("ZDOTDIR", test_pane_zdotdir());
+        cmd.env("ZDOTDIR", test_shell_home());
     }
     cmd.env_remove("CODEX_THREAD_ID");
     for (key, value) in &launch_env.extra {
@@ -174,13 +177,14 @@ fn apply_pane_launch_env(cmd: &mut CommandBuilder, launch_env: &PaneLaunchEnv) {
     }
 }
 
-/// An empty folder in the temp folder, so a test pane's zsh reads no startup
-/// files of the user's and keeps its history there.
+/// An empty folder in the temp folder, the home folder (and a pane's ZDOTDIR)
+/// of every shell hall starts in a test, so it reads no startup files of the
+/// user's and keeps its history there.
 #[cfg(test)]
-fn test_pane_zdotdir() -> &'static Path {
+pub(crate) fn test_shell_home() -> &'static Path {
     static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
-        let dir = std::env::temp_dir().join("hall-test-zdotdir");
+        let dir = std::env::temp_dir().join("hall-test-shell-home");
         let _ = std::fs::create_dir_all(&dir);
         dir
     })

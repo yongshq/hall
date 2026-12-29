@@ -62,7 +62,10 @@ fn platform_config_dir() -> PathBuf {
 }
 
 #[cfg(not(windows))]
+#[cfg_attr(test, allow(unreachable_code))]
 fn platform_config_dir() -> PathBuf {
+    #[cfg(test)]
+    return test_fallback_home().join(".config").join(app_dir_name());
     if let Ok(home) = std::env::var("HOME") {
         PathBuf::from(home).join(format!(".config/{}", app_dir_name()))
     } else {
@@ -88,12 +91,29 @@ fn platform_state_dir() -> PathBuf {
 }
 
 #[cfg(not(windows))]
+#[cfg_attr(test, allow(unreachable_code))]
 fn platform_state_dir() -> PathBuf {
+    #[cfg(test)]
+    return test_fallback_home()
+        .join(".local/state")
+        .join(app_dir_name());
     if let Ok(home) = std::env::var("HOME") {
         PathBuf::from(home).join(format!(".local/state/{}", app_dir_name()))
     } else {
         std::env::temp_dir().join(format!("{}-state", app_dir_name()))
     }
+}
+
+/// Where a unit test's hall folders go when it has no `XDG_CONFIG_HOME` or
+/// `XDG_STATE_HOME`: a temp folder of this test process, never the real home
+/// folder, whose `~/.config/hall-dev` and `~/.local/state/hall-dev` belong to
+/// the debug hall the liege runs.
+#[cfg(all(test, not(windows)))]
+fn test_fallback_home() -> PathBuf {
+    // Fixed at first use: a test that moves TMPDIR must not move it.
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| std::env::temp_dir().join(format!("hall-test-home-{}", std::process::id())))
+        .clone()
 }
 
 fn read_optional_config(path: &Path) -> std::io::Result<Option<String>> {

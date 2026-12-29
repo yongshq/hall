@@ -144,6 +144,7 @@ fn spawn_herdr_with_options(
     cmd.env_remove("HALL_CLIENT_SOCKET_PATH");
     cmd.env("SHELL", shell);
     cmd.env("HISTFILE", "/dev/null");
+    cmd.env("HOME", support::test_home(config_home));
     cmd.env_remove("HALL_ENV");
     if let Some(path) = path_override {
         cmd.env("PATH", path);

@@ -57,6 +57,10 @@ pub(crate) fn classify_child_exit(_status: &portable_pty::ExitStatus) -> ChildEx
 
 pub(crate) fn detached_custom_command_process(command: &str) -> std::process::Command {
     let mut process = detached_custom_command_process_platform(command);
+    // A test's command runs in a login shell, which would source the user's
+    // `~/.profile`: it gets the test shells' own home folder.
+    #[cfg(test)]
+    process.env("HOME", crate::pane::test_shell_home());
     configure_background_command(&mut process);
     process
 }

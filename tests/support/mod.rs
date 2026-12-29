@@ -47,6 +47,15 @@ pub fn unregister_spawned_herdr_pid(pid: Option<u32>) {
     }
 }
 
+/// A home folder for a test's hall, beside its `config_home`: its pane shells
+/// then source no startup file of the user's (a login bash reads
+/// `~/.profile`) and write no history into the real home folder.
+pub fn test_home(config_home: &Path) -> PathBuf {
+    let home = config_home.with_file_name("home");
+    fs::create_dir_all(&home).unwrap();
+    home
+}
+
 pub fn register_runtime_dir(path: &Path) {
     ensure_cleanup_hooks();
 

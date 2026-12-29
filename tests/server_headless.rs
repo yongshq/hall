@@ -127,6 +127,7 @@ fn spawn_server(
     cmd.env_remove("HALL_CLIENT_SOCKET_PATH");
     cmd.env("SHELL", "/bin/sh");
     cmd.env("HISTFILE", "/dev/null");
+    cmd.env("HOME", support::test_home(config_home));
     cmd.env_remove("HALL_ENV");
 
     let child = pair.slave.spawn_command(cmd).unwrap();
@@ -361,6 +362,7 @@ fn duplicate_server_start_fails_gracefully() {
     cmd.env_remove("HALL_CLIENT_SOCKET_PATH");
     cmd.env("SHELL", "/bin/sh");
     cmd.env("HISTFILE", "/dev/null");
+    cmd.env("HOME", support::test_home(&config_home));
     cmd.env_remove("HALL_ENV");
 
     let mut child2 = pair.slave.spawn_command(cmd).unwrap();

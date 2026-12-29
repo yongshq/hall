@@ -514,3 +514,15 @@ Every test that sets `HOME` or `XDG_CONFIG_HOME` takes the one `crate::config::t
 | `src/pane.rs` | In tests only, pane shells get `HISTFILE=/dev/null` and `ZDOTDIR` set to an empty temp folder (`test_pane_zdotdir`). |
 | `tests/api_ping.rs`, `tests/auto_detect.rs`, `tests/client_mode.rs`, `tests/cross_area.rs`, `tests/detach_reattach.rs`, `tests/multi_client.rs`, `tests/server_headless.rs`, `tests/cli/harness.rs` | The test server's panes get `HISTFILE=/dev/null`. |
 | `tests/live_handoff.rs` | The test server's panes get `HISTFILE=/dev/null`; the pane's `python3` runs with `-B`, so it writes no bytecode cache under `~/Library/Caches`. |
+
+## Test servers and unit tests keep out of the home folder (2026-12-29)
+
+A test server's `HOME` is a folder of the test's own, and so is the `HOME` of every shell a unit test starts (pane shells, custom commands, tab bar status commands), so no login shell in a test sources the user's `~/.profile` or writes their `~/.bash_history`. A unit test with no `XDG_CONFIG_HOME` or `XDG_STATE_HOME` keeps hall's folders in a temp folder of its process, never under `~/.config/hall-dev` or `~/.local/state/hall-dev`.
+
+| File | Change |
+|---|---|
+| `tests/support/mod.rs` | `test_home`, a `home` folder beside the test's `config_home`. |
+| `tests/api_ping.rs`, `tests/auto_detect.rs`, `tests/client_mode.rs`, `tests/cross_area.rs`, `tests/detach_reattach.rs`, `tests/live_handoff.rs`, `tests/multi_client.rs`, `tests/server_headless.rs`, `tests/cli/harness.rs` | Each test server and client they start gets `HOME` set to `test_home`. |
+| `src/config/io.rs` | In tests only, the unix `platform_config_dir` and `platform_state_dir` return folders under `test_fallback_home`, a temp folder of the test process. |
+| `src/pane.rs` | In tests only, pane shells get `HOME` and `ZDOTDIR` set to one empty temp folder, `test_shell_home` (was `test_pane_zdotdir`, ZDOTDIR only). |
+| `src/platform/mod.rs` | In tests only, `detached_custom_command_process` (a `/bin/sh -lc` on unix) gets `HOME` set to `test_shell_home`. |
