@@ -536,3 +536,15 @@ The CLI commands some tests run without a server of their own get a `HOME`, `XDG
 | `tests/machine_setup.rs` | `hall status client --json` runs with the setup's own `HOME`, `XDG_CONFIG_HOME` and `XDG_STATE_HOME`, as the `machine add` it feeds already did. |
 | `tests/broken_pipe.rs` | Each CLI run gets `HOME` set to a temp folder of the test process, with `XDG_CONFIG_HOME` and `XDG_STATE_HOME` under it. |
 | `tests/client_mode.rs` | `server_unreachable_shows_clear_error` runs `hall client` with `HOME` set to `test_home`. |
+
+## Tests run git away from the home folder (2026-12-29)
+
+Every git a test runs, its own or one hall spawns under test, reads no global or system git config and has a `HOME` and `XDG_CONFIG_HOME` of the test's own, so no `~/.gitconfig` (hooks, signing, includes) or `~/.config/git/ignore` of the user's takes part. Test commits take a fixed author and committer from the environment.
+
+| File | Change |
+|---|---|
+| `src/noninteractive_process.rs` | `git_command`, a `git` subprocess passed through `test_git`, which in tests only sets `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, `HOME` and `XDG_CONFIG_HOME` under `test_shell_home`, and a fixed `GIT_AUTHOR_*` and `GIT_COMMITTER_*`; outside tests it changes nothing. |
+| `src/worktree.rs`, `src/workspace/git/discovery.rs`, `src/workspace/git/status.rs`, `src/cli/plugin.rs` | Hall's own git runs through `git_command` (`run_worktree_command` through `test_git`); the tests' git too. |
+| `src/app/api.rs`, `src/app/api/worktrees.rs`, `src/app/git_refresh.rs`, `src/server/notifications.rs`, `src/workspace/git/test_support.rs` | Tests run git through `git_command`. |
+| `src/pane.rs` | `test_shell_home`'s comment says a test's git uses it too. |
+| `tests/cli/harness.rs` | `run_git` runs with `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, and `HOME` and `XDG_CONFIG_HOME` in a temp folder. |

@@ -179,7 +179,8 @@ fn apply_pane_launch_env(cmd: &mut CommandBuilder, launch_env: &PaneLaunchEnv) {
 
 /// An empty folder in the temp folder, the home folder (and a pane's ZDOTDIR)
 /// of every shell hall starts in a test, so it reads no startup files of the
-/// user's and keeps its history there.
+/// user's and keeps its history there. A test's git uses it too
+/// (`noninteractive_process::test_git`).
 #[cfg(test)]
 pub(crate) fn test_shell_home() -> &'static Path {
     static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();

@@ -859,7 +859,7 @@ fn git_checkout(
 }
 
 fn run_git<const N: usize>(cwd: Option<&Path>, args: [&str; N]) -> std::io::Result<()> {
-    let mut command = crate::noninteractive_process::command("git");
+    let mut command = crate::noninteractive_process::git_command();
     command.args(args);
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
@@ -875,7 +875,7 @@ fn run_git<const N: usize>(cwd: Option<&Path>, args: [&str; N]) -> std::io::Resu
 }
 
 fn git_output<const N: usize>(cwd: &Path, args: [&str; N]) -> std::io::Result<String> {
-    let output = crate::noninteractive_process::command("git")
+    let output = crate::noninteractive_process::git_command()
         .args(args)
         .current_dir(cwd)
         .stdin(Stdio::null())

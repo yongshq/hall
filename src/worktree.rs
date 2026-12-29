@@ -152,7 +152,7 @@ pub(crate) fn canonical_or_original(path: &Path) -> PathBuf {
 }
 
 fn repository_git_command(repo_root: &Path, trust_repository: bool) -> std::process::Command {
-    let mut command = crate::noninteractive_process::command("git");
+    let mut command = crate::noninteractive_process::git_command();
     command.args(repository_git_args(repo_root, trust_repository));
     command
 }
@@ -321,7 +321,8 @@ pub(crate) fn run_worktree_add_command(
 }
 
 pub(crate) fn run_worktree_command(command: &WorktreeCommand) -> Result<(), String> {
-    let output = crate::noninteractive_process::command(&command.program)
+    let process = crate::noninteractive_process::command(&command.program);
+    let output = crate::noninteractive_process::test_git(process)
         .args(&command.args)
         .output()
         .map_err(|err| err.to_string())?;
@@ -534,7 +535,7 @@ mod tests {
     }
 
     fn run_git(repo: &Path, args: &[&str]) {
-        let status = std::process::Command::new("git")
+        let status = crate::noninteractive_process::git_command()
             .arg("-C")
             .arg(repo)
             .args(args)
@@ -884,7 +885,7 @@ prunable stale
         run_worktree_command(&add).unwrap();
 
         assert!(checkout.join("README.md").exists());
-        let branch_name = std::process::Command::new("git")
+        let branch_name = crate::noninteractive_process::git_command()
             .arg("-C")
             .arg(&checkout)
             .args(["branch", "--show-current"])

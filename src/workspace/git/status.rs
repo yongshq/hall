@@ -320,7 +320,7 @@ fn git_ahead_behind_between(
     upstream_oid: &str,
 ) -> Option<(usize, usize)> {
     let range = format!("{head_oid}...{upstream_oid}");
-    let output = crate::noninteractive_process::command("git")
+    let output = crate::noninteractive_process::git_command()
         .arg("-C")
         .arg(cwd)
         .args(["rev-list", "--left-right", "--count", &range])
@@ -630,7 +630,7 @@ mod tests {
     fn git_status_fingerprint_reads_reftable_branch_identity() {
         let root = temp_test_dir("reftable-fingerprint");
         let root_arg = root.to_string_lossy().to_string();
-        let output = std::process::Command::new("git")
+        let output = crate::noninteractive_process::git_command()
             .args(["init", "--ref-format=reftable", "-b", "main", &root_arg])
             .output()
             .unwrap();

@@ -214,7 +214,7 @@ mod tests {
         let other = repo.join("other");
         std::fs::create_dir_all(&nested).expect("create nested dir");
         std::fs::create_dir_all(&other).expect("create other dir");
-        std::process::Command::new("git")
+        crate::noninteractive_process::git_command()
             .arg("-C")
             .arg(&repo)
             .arg("init")

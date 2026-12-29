@@ -293,7 +293,7 @@ fn strip_git_config_comment(value: &str) -> &str {
 }
 
 fn git_trimmed_stdout(repo_root: &Path, args: &[&str]) -> Option<String> {
-    let output = crate::noninteractive_process::command("git")
+    let output = crate::noninteractive_process::git_command()
         .arg("-C")
         .arg(repo_root)
         .args(args)
@@ -621,7 +621,7 @@ mod tests {
     fn git_branch_reads_symbolic_head_from_reftable_repo() {
         let root = temp_test_dir("reftable-branch");
         let root_arg = root.to_string_lossy().to_string();
-        let output = std::process::Command::new("git")
+        let output = crate::noninteractive_process::git_command()
             .args(["init", "--ref-format=reftable", "-b", "main", &root_arg])
             .output()
             .unwrap();
@@ -806,7 +806,7 @@ mod tests {
     fn git_rev_parse_verify_reads_reftable_refs() {
         let root = temp_test_dir("reftable-ref-oid");
         let root_arg = root.to_string_lossy().to_string();
-        let output = std::process::Command::new("git")
+        let output = crate::noninteractive_process::git_command()
             .args(["init", "--ref-format=reftable", "-b", "main", &root_arg])
             .output()
             .unwrap();

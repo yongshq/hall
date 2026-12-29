@@ -774,7 +774,7 @@ mod tests {
     }
 
     fn run_git(repo: &Path, args: &[&str]) {
-        let status = std::process::Command::new("git")
+        let status = crate::noninteractive_process::git_command()
             .arg("-C")
             .arg(repo)
             .args(args)
@@ -1125,7 +1125,7 @@ mod tests {
         assert_eq!(worktree.branch.as_deref(), Some(branch));
         let checkout = Path::new(&worktree.path);
         assert!(checkout.join("README.md").exists());
-        let branch_name = std::process::Command::new("git")
+        let branch_name = crate::noninteractive_process::git_command()
             .arg("-C")
             .arg(checkout)
             .args(["branch", "--show-current"])
@@ -1149,7 +1149,7 @@ mod tests {
     fn deferred_api_worktree_create_failure_clears_pending_checkout() {
         let repo = create_committed_repo("api-worktree-create-failure-repo");
         let worktree_root = unique_temp_path("api-worktree-create-failure-root");
-        let branch_name = std::process::Command::new("git")
+        let branch_name = crate::noninteractive_process::git_command()
             .arg("-C")
             .arg(&repo)
             .args(["branch", "--show-current"])

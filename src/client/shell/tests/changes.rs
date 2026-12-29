@@ -2721,7 +2721,7 @@ impl Drop for TempRepo {
 }
 
 fn git_in(repo: &std::path::Path, args: &[&str]) {
-    let output = std::process::Command::new("git")
+    let output = crate::noninteractive_process::git_command()
         .arg("-C")
         .arg(repo)
         .args(args)

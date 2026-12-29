@@ -75,7 +75,7 @@ mod tests {
 
     #[cfg(unix)]
     fn init_repo(path: &std::path::Path) {
-        let status = std::process::Command::new("git")
+        let status = crate::noninteractive_process::git_command()
             .args(["init", "-q"])
             .current_dir(path)
             .status()

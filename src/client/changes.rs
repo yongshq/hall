@@ -1945,7 +1945,7 @@ fn dir_name(path: &Path) -> String {
 /// locks (so `status` writes no index), no prompt, and none of the caller's `GIT_DIR` and the
 /// like, which would point it at another repository.
 fn git_command(dir: &Path, args: &[&str]) -> std::process::Command {
-    let mut command = crate::noninteractive_process::command("git");
+    let mut command = crate::noninteractive_process::git_command();
     command.arg("--no-optional-locks").arg("-C").arg(dir).args([
         "-c",
         "core.quotepath=off",
@@ -2493,7 +2493,7 @@ mod tests {
     }
 
     fn run(repo: &Path, args: &[&str]) {
-        let output = std::process::Command::new("git")
+        let output = crate::noninteractive_process::git_command()
             .arg("-C")
             .arg(repo)
             .args(args)

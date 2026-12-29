@@ -35,11 +35,19 @@ pub(super) fn path_missing_or_empty(path: &Path) -> bool {
     }
 }
 
+/// Runs git away from the user's home folder: no global or system config, and
+/// a HOME and XDG_CONFIG_HOME of the test's own.
 pub(super) fn run_git(repo: &Path, args: &[&str]) {
+    let home = std::env::temp_dir().join("hall-cli-test-git-home");
+    fs::create_dir_all(&home).unwrap();
     let status = Command::new("git")
         .arg("-C")
         .arg(repo)
         .args(args)
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
         .status()
         .unwrap();
     assert!(
