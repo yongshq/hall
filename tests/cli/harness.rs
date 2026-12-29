@@ -35,27 +35,45 @@ pub(super) fn path_missing_or_empty(path: &Path) -> bool {
     }
 }
 
+/// The variables a git hook can set that point git at another repository,
+/// and the `-c` settings git passes on to its hooks (`GIT_CONFIG_COUNT` gone,
+/// git reads no `GIT_CONFIG_KEY_<n>`). The twin of what `test_git` in
+/// `src/noninteractive_process.rs` drops (`GIT_REPOSITORY_ENV` and the two
+/// config names), which an integration test cannot import.
+pub(super) const HOOK_GIT_ENV: [&str; 9] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_NAMESPACE",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+];
+
+/// The hall binary under test, without [`HOOK_GIT_ENV`]. That hall is not a
+/// test build, so its own git passes the environment on: dropping the names
+/// here keeps a test run from a git hook from making hall write into the
+/// hook's repository.
+pub(super) fn hall_command() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_hall"));
+    for name in HOOK_GIT_ENV {
+        command.env_remove(name);
+    }
+    command
+}
+
 /// Runs git away from the user's home folder: no global or system config, and
-/// a HOME and XDG_CONFIG_HOME of the test's own. It drops the variables that
-/// point git at another repository and the `-c` settings git passes to its
-/// hooks (`GIT_CONFIG_COUNT` gone, git reads no `GIT_CONFIG_KEY_<n>`), as
-/// `test_git` in `src/noninteractive_process.rs` does, so a run from a git
-/// hook writes into no other repository.
+/// a HOME and XDG_CONFIG_HOME of the test's own. It drops [`HOOK_GIT_ENV`],
+/// so a run from a git hook writes into no other repository through it. The
+/// hall these tests start does the same through [`hall_command`] and
+/// [`spawn_herdr_with_config`].
 pub(super) fn run_git(repo: &Path, args: &[&str]) {
     let home = std::env::temp_dir().join("hall-cli-test-git-home");
     fs::create_dir_all(&home).unwrap();
     let mut command = Command::new("git");
-    for name in [
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_INDEX_FILE",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-        "GIT_COMMON_DIR",
-        "GIT_NAMESPACE",
-        "GIT_CONFIG_PARAMETERS",
-        "GIT_CONFIG_COUNT",
-    ] {
+    for name in HOOK_GIT_ENV {
         command.env_remove(name);
     }
     let status = command
@@ -200,7 +218,7 @@ pub(super) fn spawn_named_server(
     )
     .unwrap();
 
-    let mut command = Command::new(env!("CARGO_BIN_EXE_hall"));
+    let mut command = hall_command();
     command
         .args(["--session", session, "server"])
         .env("XDG_CONFIG_HOME", config_home)
@@ -250,7 +268,7 @@ pub(super) fn run_named_cli_with_env_and_socket_override(
     envs: &[(&str, &Path)],
     socket_override: Option<&Path>,
 ) -> std::process::Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_hall"));
+    let mut command = hall_command();
     command
         .args(args)
         .env("XDG_CONFIG_HOME", config_home)
@@ -335,6 +353,9 @@ pub(super) fn spawn_herdr_with_config(
     cmd.env("HISTFILE", "/dev/null");
     cmd.env("HOME", crate::support::test_home(config_home));
     cmd.env_remove("HALL_ENV");
+    for name in HOOK_GIT_ENV {
+        cmd.env_remove(name);
+    }
     if let Some(path) = path_override {
         cmd.env("PATH", path);
     }
@@ -348,7 +369,7 @@ pub(super) fn spawn_herdr_with_config(
 }
 
 pub(super) fn run_cli(socket_path: &Path, args: &[&str]) -> std::process::Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_hall"));
+    let mut command = hall_command();
     command.args(args);
     command.env("HALL_SOCKET_PATH", socket_path);
     command.output().unwrap()
@@ -359,7 +380,7 @@ pub(super) fn run_cli_in_dir(
     args: &[&str],
     current_dir: &Path,
 ) -> std::process::Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_hall"));
+    let mut command = hall_command();
     command.args(args);
     command.current_dir(current_dir);
     command.env("HALL_SOCKET_PATH", socket_path);

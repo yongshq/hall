@@ -232,7 +232,7 @@ fn dead_server_cli_reports_one_session_aware_json_line() {
 
     let stale_socket = runtime_dir.join("stale.sock");
     drop(UnixListener::bind(&stale_socket).unwrap());
-    let stale = Command::new(env!("CARGO_BIN_EXE_hall"))
+    let stale = hall_command()
         .args(["workspace", "create"])
         .env("XDG_CONFIG_HOME", &config_home)
         .env("XDG_RUNTIME_DIR", &runtime_dir)
@@ -265,7 +265,7 @@ fn integration_commands_run_locally_when_server_is_missing() {
         "test setup should start without extension file"
     );
 
-    let workspace_list = Command::new(env!("CARGO_BIN_EXE_hall"))
+    let workspace_list = hall_command()
         .args(["workspace", "list"])
         .env("HALL_SOCKET_PATH", &missing_socket)
         .env("HOME", &home_dir)
@@ -273,7 +273,7 @@ fn integration_commands_run_locally_when_server_is_missing() {
         .unwrap();
     assert_eq!(workspace_list.status.code(), Some(1));
 
-    let integration_install = Command::new(env!("CARGO_BIN_EXE_hall"))
+    let integration_install = hall_command()
         .args(["integration", "install", "pi"])
         .env("HALL_SOCKET_PATH", &missing_socket)
         .env("HOME", &home_dir)
@@ -285,7 +285,7 @@ fn integration_commands_run_locally_when_server_is_missing() {
         "integration install should write local files without a server"
     );
 
-    let integration_status = Command::new(env!("CARGO_BIN_EXE_hall"))
+    let integration_status = hall_command()
         .args(["integration", "status"])
         .env("HALL_SOCKET_PATH", &missing_socket)
         .env("HOME", &home_dir)
@@ -296,7 +296,7 @@ fn integration_commands_run_locally_when_server_is_missing() {
     assert!(status_stdout.contains("pi: current (v8)"));
     assert!(status_stdout.contains("claude: not installed"));
 
-    let integration_uninstall = Command::new(env!("CARGO_BIN_EXE_hall"))
+    let integration_uninstall = hall_command()
         .args(["integration", "uninstall", "pi"])
         .env("HALL_SOCKET_PATH", &missing_socket)
         .env("HOME", &home_dir)
@@ -328,7 +328,7 @@ fn integration_status_outdated_only_prints_action_for_legacy_install() {
     register_runtime_dir(&runtime_dir);
     let missing_socket = runtime_dir.join("missing.sock");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_hall"))
+    let output = hall_command()
         .args(["integration", "status", "--outdated-only"])
         .env("HALL_SOCKET_PATH", &missing_socket)
         .env("HOME", &home_dir)
@@ -354,7 +354,7 @@ fn integration_status_rejects_unknown_flags() {
     register_runtime_dir(&runtime_dir);
     let missing_socket = runtime_dir.join("missing.sock");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_hall"))
+    let output = hall_command()
         .args(["integration", "status", "--wat"])
         .env("HALL_SOCKET_PATH", &missing_socket)
         .env("HOME", &home_dir)

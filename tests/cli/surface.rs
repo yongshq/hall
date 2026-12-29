@@ -258,10 +258,7 @@ fn help_commands_exit_successfully() {
     ];
 
     for args in help_cases {
-        let output = Command::new(env!("CARGO_BIN_EXE_hall"))
-            .args(*args)
-            .output()
-            .unwrap();
+        let output = hall_command().args(*args).output().unwrap();
         assert!(
             output.status.success(),
             "herdr {} failed: status={:?} stdout={} stderr={}",
@@ -276,7 +273,7 @@ fn help_commands_exit_successfully() {
 #[test]
 fn root_and_command_group_help_point_agents_to_plain_text_docs() {
     for args in [&["--help"][..], &["agent", "--help"][..]] {
-        let output = Command::new(env!("CARGO_BIN_EXE_hall"))
+        let output = hall_command()
             .args(args)
             .env_remove("HALL_SOCKET_PATH")
             .env_remove("HALL_CLIENT_SOCKET_PATH")
@@ -327,7 +324,7 @@ fn subcommand_help_explains_automation_semantics_without_a_server() {
     ];
 
     for (args, expected) in cases {
-        let output = Command::new(env!("CARGO_BIN_EXE_hall"))
+        let output = hall_command()
             .args(*args)
             .env_remove("HALL_SOCKET_PATH")
             .env_remove("HALL_CLIENT_SOCKET_PATH")
@@ -353,19 +350,16 @@ fn subcommand_help_explains_automation_semantics_without_a_server() {
 
 #[test]
 fn removed_wait_and_agent_send_commands_are_rejected() {
-    let wait = Command::new(env!("CARGO_BIN_EXE_hall"))
+    let wait = hall_command()
         .args(["wait", "output", "w1:p1", "--match", "ready"])
         .output()
         .unwrap();
     assert_eq!(wait.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&wait.stderr).contains("unknown command: wait"));
-    let help = Command::new(env!("CARGO_BIN_EXE_hall"))
-        .arg("--help")
-        .output()
-        .unwrap();
+    let help = hall_command().arg("--help").output().unwrap();
     assert!(!String::from_utf8_lossy(&help.stdout).contains("hall wait <subcommand>"));
 
-    let send = Command::new(env!("CARGO_BIN_EXE_hall"))
+    let send = hall_command()
         .args(["agent", "send", "reviewer", "hello"])
         .output()
         .unwrap();
@@ -406,7 +400,7 @@ fn agent_cli_rejects_invalid_wait_and_rename_grammar_locally() {
         &["agent", "rename", "reviewer"][..],
         &["agent", "rename", "reviewer", "worker", "--clear"][..],
     ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_hall"))
+        let output = hall_command()
             .args(args)
             .env("HALL_SOCKET_PATH", "/nonexistent/herdr.sock")
             .output()
@@ -424,7 +418,7 @@ fn agent_cli_rejects_invalid_wait_and_rename_grammar_locally() {
 
 #[test]
 fn completion_command_prints_zsh_script_without_session_startup() {
-    let output = Command::new(env!("CARGO_BIN_EXE_hall"))
+    let output = hall_command()
         .args(["completion", "zsh"])
         .env_remove("HALL_SOCKET_PATH")
         .env_remove("HALL_CLIENT_SOCKET_PATH")
@@ -456,10 +450,7 @@ fn completion_command_prints_zsh_script_without_session_startup() {
 
 #[test]
 fn root_help_hides_explicit_client_command() {
-    let output = Command::new(env!("CARGO_BIN_EXE_hall"))
-        .arg("--help")
-        .output()
-        .unwrap();
+    let output = hall_command().arg("--help").output().unwrap();
 
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -471,10 +462,7 @@ fn root_help_hides_explicit_client_command() {
 
 #[test]
 fn root_help_advertises_api_schema_command_group() {
-    let output = Command::new(env!("CARGO_BIN_EXE_hall"))
-        .arg("--help")
-        .output()
-        .unwrap();
+    let output = hall_command().arg("--help").output().unwrap();
 
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -486,10 +474,7 @@ fn root_help_advertises_api_schema_command_group() {
 
 #[test]
 fn api_schema_default_output_is_a_short_summary() {
-    let output = Command::new(env!("CARGO_BIN_EXE_hall"))
-        .args(["api", "schema"])
-        .output()
-        .unwrap();
+    let output = hall_command().args(["api", "schema"]).output().unwrap();
 
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -506,7 +491,7 @@ fn api_schema_default_output_is_a_short_summary() {
 
 #[test]
 fn api_schema_json_prints_bundled_schema() {
-    let output = Command::new(env!("CARGO_BIN_EXE_hall"))
+    let output = hall_command()
         .args(["api", "schema", "--json"])
         .output()
         .unwrap();
@@ -567,7 +552,7 @@ fn api_schema_output_writes_bundled_schema_to_file() {
     fs::create_dir_all(&base).unwrap();
     let schema_path = base.join("herdr-api.schema.json");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_hall"))
+    let output = hall_command()
         .args(["api", "schema", "--output"])
         .arg(&schema_path)
         .output()
@@ -594,7 +579,7 @@ fn explicit_client_command_respects_nested_guard() {
     let base = unique_test_dir();
     fs::create_dir_all(&base).unwrap();
 
-    let output = Command::new(env!("CARGO_BIN_EXE_hall"))
+    let output = hall_command()
         .arg("client")
         .env("HALL_ENV", "1")
         .env("XDG_CONFIG_HOME", &base)
@@ -614,7 +599,7 @@ fn explicit_client_command_respects_nested_guard() {
 
 #[test]
 fn removed_show_changelog_flag_fails_before_nested_guard() {
-    let output = Command::new(env!("CARGO_BIN_EXE_hall"))
+    let output = hall_command()
         .arg("--show-changelog")
         .env("HALL_ENV", "1")
         .output()

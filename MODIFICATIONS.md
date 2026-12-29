@@ -557,3 +557,12 @@ Every git a test runs drops the variables that point git at another repository (
 |---|---|
 | `src/noninteractive_process.rs` | `GIT_REPOSITORY_ENV`, the repository-locating names hall's Changes view already dropped, now shared; in tests only, `test_git` drops them and `GIT_CONFIG_PARAMETERS` and `GIT_CONFIG_COUNT`. |
 | `tests/cli/harness.rs` | `run_git` drops the same names. |
+
+## CLI tests' hall ignores the repository a git hook points at (2026-12-29)
+
+The hall the Linux-only CLI tests start is not a test build, so its own git (worktree commands, plugin install) passes its environment on. Each such hall now starts without the same nine names, so a CLI test run from a git hook makes hall write into no other repository. Hall itself is unchanged.
+
+| File | Change |
+|---|---|
+| `tests/cli/harness.rs` | `HOOK_GIT_ENV`, the nine names, shared by `run_git` and the new `hall_command`, which starts the hall binary without them; `spawn_named_server`, `run_named_cli_with_env_and_socket_override`, `run_cli` and `run_cli_in_dir` use it, and `spawn_herdr_with_config` drops the names from its pty command. |
+| `tests/cli/sessions.rs`, `tests/cli/surface.rs` | Their direct hall runs go through `hall_command`. |
