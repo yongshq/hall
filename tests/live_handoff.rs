@@ -83,6 +83,7 @@ fn spawn_server_with_env(
         runtime_dir.join("herdr-client.sock"),
     );
     cmd.env("SHELL", "/bin/sh");
+    cmd.env("HISTFILE", "/dev/null");
     for (key, value) in extra_env {
         cmd.env(key, value);
     }
@@ -124,6 +125,7 @@ fn spawn_named_session_server(
     cmd.env_remove("HALL_SOCKET_PATH");
     cmd.env_remove("HALL_CLIENT_SOCKET_PATH");
     cmd.env("SHELL", "/bin/sh");
+    cmd.env("HISTFILE", "/dev/null");
 
     let child = pair.slave.spawn_command(cmd).unwrap();
     register_spawned_herdr_pid(child.process_id());
@@ -159,6 +161,7 @@ fn spawn_default_session_server(config_home: &Path, runtime_dir: &Path) -> Spawn
     cmd.env_remove("HALL_SOCKET_PATH");
     cmd.env_remove("HALL_CLIENT_SOCKET_PATH");
     cmd.env("SHELL", "/bin/sh");
+    cmd.env("HISTFILE", "/dev/null");
 
     let child = pair.slave.spawn_command(cmd).unwrap();
     register_spawned_herdr_pid(child.process_id());
@@ -211,6 +214,7 @@ fn spawn_server_with_args_and_socket_env(
         cmd.env_remove("HALL_CLIENT_SOCKET_PATH");
     }
     cmd.env("SHELL", "/bin/sh");
+    cmd.env("HISTFILE", "/dev/null");
 
     let child = pair.slave.spawn_command(cmd).unwrap();
     register_spawned_herdr_pid(child.process_id());
@@ -1120,7 +1124,7 @@ pathlib.Path({received:?}).write_text(data.hex())
         serde_json::json!({
             "id": "test:pane:run",
             "method": "pane.send_input",
-            "params": {"pane_id": pane_id, "text": format!("python3 {}", script.display()), "keys": ["Enter"]}
+            "params": {"pane_id": pane_id, "text": format!("python3 -B {}", script.display()), "keys": ["Enter"]}
         }),
     ));
     support::wait_for_file(&ready_marker, Duration::from_secs(5));
@@ -1216,7 +1220,7 @@ pathlib.Path({received:?}).write_text(data.hex())
         serde_json::json!({
             "id": "test:pane:run",
             "method": "pane.send_input",
-            "params": {"pane_id": pane_id, "text": format!("python3 {}", script.display()), "keys": ["Enter"]}
+            "params": {"pane_id": pane_id, "text": format!("python3 -B {}", script.display()), "keys": ["Enter"]}
         }),
     ));
     support::wait_for_file(&ready_marker, Duration::from_secs(5));
@@ -1700,7 +1704,7 @@ fn live_handoff_preserves_python_http_server() {
             "method": "pane.send_input",
             "params": {
                 "pane_id": pane_id,
-                "text": format!("python3 -m http.server {port} --bind 127.0.0.1"),
+                "text": format!("python3 -B -m http.server {port} --bind 127.0.0.1"),
                 "keys": ["Enter"]
             }
         }),
@@ -1781,7 +1785,7 @@ fn live_handoff_preserves_http_servers_across_multiple_sessions() {
                 "method": "pane.send_input",
                 "params": {
                     "pane_id": pane_id,
-                    "text": format!("python3 -m http.server {port} --bind 127.0.0.1"),
+                    "text": format!("python3 -B -m http.server {port} --bind 127.0.0.1"),
                     "keys": ["Enter"]
                 }
             }),

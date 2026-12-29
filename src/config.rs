@@ -83,10 +83,19 @@ pub(crate) fn app_dir_name() -> &'static str {
     io::app_dir_name()
 }
 
+/// The one lock every test takes while it changes `HOME` or an `XDG_*` folder
+/// variable, and while anything it runs reads them. With two locks, a test under
+/// one could unset `XDG_CONFIG_HOME` while a test under the other was deleting a
+/// file it thought was in its own temp folder, and was in the home folder.
+///
+/// A test that panics while holding it does not fail the tests that take it
+/// next: each of them sets the variables it needs.
 #[cfg(test)]
-pub(crate) fn test_config_env_lock() -> &'static std::sync::Mutex<()> {
+pub(crate) fn test_config_env_lock() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
     LOCK.get_or_init(|| std::sync::Mutex::new(()))
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 impl Config {

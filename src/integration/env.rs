@@ -1,7 +1,7 @@
 use std::io;
 use std::path::PathBuf;
 #[cfg(test)]
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::MutexGuard;
 
 use portable_pty::CommandBuilder;
 
@@ -283,12 +283,12 @@ impl Drop for IntegrationEnvLock {
     }
 }
 
+/// Integration tests set `HOME` and `XDG_CONFIG_HOME`, so they share
+/// `crate::config::test_config_env_lock()` with every other test that does.
 #[cfg(test)]
 pub(crate) fn integration_env_lock() -> IntegrationEnvLock {
-    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    let guard = LOCK.get_or_init(|| Mutex::new(())).lock().unwrap();
     IntegrationEnvLock {
-        _guard: guard,
+        _guard: crate::config::test_config_env_lock(),
         #[cfg(windows)]
         appdata: std::env::var_os("APPDATA"),
     }

@@ -354,7 +354,7 @@ fn startup_onboarding_is_client_rendered_and_modal() {
 /// in the live herdr's config (decision 33; step 1 review).
 #[test]
 fn onboarding_write_ignores_herdr_config_path() {
-    let _guard = crate::config::test_config_env_lock().lock().unwrap();
+    let _guard = crate::config::test_config_env_lock();
     let base = std::env::temp_dir().join(format!(
         "hall-onboarding-env-{}-{}",
         std::process::id(),

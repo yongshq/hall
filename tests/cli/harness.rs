@@ -306,6 +306,7 @@ pub(super) fn spawn_herdr_with_config(
     cmd.env("HALL_SOCKET_PATH", socket_path);
     cmd.env_remove("HALL_CLIENT_SOCKET_PATH");
     cmd.env("SHELL", "/bin/sh");
+    cmd.env("HISTFILE", "/dev/null");
     cmd.env_remove("HALL_ENV");
     if let Some(path) = path_override {
         cmd.env("PATH", path);

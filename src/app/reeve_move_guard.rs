@@ -477,7 +477,7 @@ mod tests {
 
     #[test]
     fn the_guard_is_rebuilt_when_the_config_reloads() {
-        let _lock = crate::config::test_config_env_lock().lock().unwrap();
+        let _lock = crate::config::test_config_env_lock();
         let dir = std::env::temp_dir().join(format!(
             "hall-reeve-move-guard-reload-{}-{}",
             std::process::id(),

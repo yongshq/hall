@@ -131,6 +131,7 @@ fn spawn_client_process_with_args_and_env(
     cmd.env("HALL_SOCKET_PATH", api_socket_path);
     cmd.env_remove("HALL_CLIENT_SOCKET_PATH");
     cmd.env("SHELL", "/bin/sh");
+    cmd.env("HISTFILE", "/dev/null");
     cmd.env_remove("HALL_ENV");
     for (key, value) in extra_env {
         cmd.env(key, value);
@@ -189,6 +190,7 @@ fn spawn_server_with_config(
     cmd.env("HALL_SOCKET_PATH", api_socket_path);
     cmd.env_remove("HALL_CLIENT_SOCKET_PATH");
     cmd.env("SHELL", "/bin/sh");
+    cmd.env("HISTFILE", "/dev/null");
     cmd.env_remove("HALL_ENV");
 
     let child = pair.slave.spawn_command(cmd).unwrap();
@@ -434,6 +436,7 @@ fn client_sees_headless_startup_config_diagnostic() {
     cmd.env("HALL_SOCKET_PATH", &api_socket);
     cmd.env_remove("HALL_CLIENT_SOCKET_PATH");
     cmd.env("SHELL", "/bin/sh");
+    cmd.env("HISTFILE", "/dev/null");
     cmd.env_remove("HALL_ENV");
 
     let child = pair.slave.spawn_command(cmd).unwrap();
@@ -1784,6 +1787,7 @@ fn client_receives_notify_on_agent_state_change() {
     cmd.env("HALL_SOCKET_PATH", &api_socket);
     cmd.env_remove("HALL_CLIENT_SOCKET_PATH");
     cmd.env("SHELL", "/bin/sh");
+    cmd.env("HISTFILE", "/dev/null");
     cmd.env_remove("HALL_ENV");
 
     let child = pair.slave.spawn_command(cmd).unwrap();

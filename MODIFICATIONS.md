@@ -500,3 +500,17 @@ The Changes panel lists, by default, only the sets of what the focused pane work
 | File | Change |
 |---|---|
 | `src/app/mod.rs` | The `reload_config_*` tests point `XDG_CONFIG_HOME` at their own temp folder (`ConfigHomeGuard`), so a reload's `clear_history` no longer deletes `session-history.json` in the home folder. |
+
+## Tests share one env lock and keep shells out of the home folder (2026-12-29)
+
+Every test that sets `HOME` or `XDG_CONFIG_HOME` takes the one `crate::config::test_config_env_lock()`, so no test can unset `XDG_CONFIG_HOME` while a reload test is clearing pane history; the lock now returns its guard and lets the next test in after one panics. Test pane shells no longer write the home folder's shell history.
+
+| File | Change |
+|---|---|
+| `src/config.rs` | `test_config_env_lock()` returns the guard and recovers from a poisoned lock. |
+| `src/session.rs`, `src/update.rs`, `src/server/autodetect.rs`, `src/api/server.rs` | Tests take `test_config_env_lock()` in place of each module's own `env_lock()`. |
+| `src/integration/env.rs` | `integration_env_lock()` holds `test_config_env_lock()` in place of its own lock. |
+| `src/app/mod.rs`, `src/app/api/plugins/mod.rs`, `src/config/io.rs`, `src/detect/manifest/tests.rs`, `src/detect/manifest_update.rs`, `src/client/tests/mod.rs`, `src/client/shell/tests/startup_overlays.rs` | Tests call `test_config_env_lock()` for its guard. |
+| `src/pane.rs` | In tests only, pane shells get `HISTFILE=/dev/null` and `ZDOTDIR` set to an empty temp folder (`test_pane_zdotdir`). |
+| `tests/api_ping.rs`, `tests/auto_detect.rs`, `tests/client_mode.rs`, `tests/cross_area.rs`, `tests/detach_reattach.rs`, `tests/multi_client.rs`, `tests/server_headless.rs`, `tests/cli/harness.rs` | The test server's panes get `HISTFILE=/dev/null`. |
+| `tests/live_handoff.rs` | The test server's panes get `HISTFILE=/dev/null`; the pane's `python3` runs with `-B`, so it writes no bytecode cache under `~/Library/Caches`. |

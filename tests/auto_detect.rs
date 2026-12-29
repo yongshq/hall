@@ -108,6 +108,7 @@ fn spawn_server(
     cmd.env("HALL_SOCKET_PATH", api_socket_path);
     cmd.env_remove("HALL_CLIENT_SOCKET_PATH");
     cmd.env("SHELL", "/bin/sh");
+    cmd.env("HISTFILE", "/dev/null");
     cmd.env_remove("HALL_ENV");
 
     let child = pair.slave.spawn_command(cmd).unwrap();
@@ -148,6 +149,7 @@ fn spawn_herdr_auto(
     cmd.env("HALL_SOCKET_PATH", api_socket_path);
     cmd.env_remove("HALL_CLIENT_SOCKET_PATH");
     cmd.env("SHELL", "/bin/sh");
+    cmd.env("HISTFILE", "/dev/null");
     cmd.env_remove("HALL_ENV");
 
     let child = pair.slave.spawn_command(cmd).unwrap();
@@ -529,6 +531,7 @@ fn auto_detect_default_socket_path_from_config_dir() {
     cmd.env("XDG_CONFIG_HOME", &config_home);
     cmd.env("XDG_RUNTIME_DIR", &runtime_dir);
     cmd.env("SHELL", "/bin/sh");
+    cmd.env("HISTFILE", "/dev/null");
     cmd.env_remove("HALL_ENV");
     // Explicitly remove socket overrides to test default path resolution.
     cmd.env_remove("HALL_SOCKET_PATH");

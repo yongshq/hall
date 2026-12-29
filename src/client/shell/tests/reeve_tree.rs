@@ -1533,7 +1533,7 @@ fn with_several_machines_no_key_help_row_is_kept() {
 
 #[test]
 fn a_config_reload_applies_the_reeve_section_live() {
-    let _guard = crate::config::test_config_env_lock().lock().unwrap();
+    let _guard = crate::config::test_config_env_lock();
     let base = std::env::temp_dir().join(format!(
         "hall-reeve-reload-{}-{}",
         std::process::id(),

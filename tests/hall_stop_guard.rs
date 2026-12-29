@@ -150,6 +150,7 @@ impl Rig {
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
             .env("SHELL", "/bin/sh")
+            .env("HISTFILE", "/dev/null")
             .env("HOME", self.base.join("home"))
             .env("XDG_CONFIG_HOME", self.base.join("c"))
             .env("XDG_STATE_HOME", self.base.join("s"))
