@@ -315,8 +315,8 @@ pub(super) fn read_listing(command: &[String], timeout: Duration) -> ReeveListin
 }
 
 /// Runs the listing command once, now, and parses what it prints, killing it after `timeout`:
-/// the server's read when a pane moves to another workspace (decision 81). While it runs, a
-/// record of it sits in `runs`, as the reader's does.
+/// the server's read when a pane moves to another existing workspace (decision 81). While it
+/// runs, a record of it sits in `runs`, as the reader's does.
 pub(crate) fn read_listing_now(
     command: &[String],
     timeout: Duration,

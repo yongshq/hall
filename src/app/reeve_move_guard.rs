@@ -64,8 +64,8 @@ pub(crate) struct ReeveHoldingWorkspace {
 impl App {
     /// Whether moving the pane `pane_id` of workspace `source_ws_idx` into workspace
     /// `target_ws_idx` must be refused, and the reeve that holds the target when it must. Reads
-    /// the listing only for a move into another workspace; any listing that does not read lets
-    /// the move through, logged.
+    /// the listing only for a move into another existing workspace; any listing that does not
+    /// read lets the move through, logged.
     pub(crate) fn reeve_holding_move_target(
         &self,
         source_ws_idx: usize,

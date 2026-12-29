@@ -1477,7 +1477,7 @@
           "key": "reeve.listing_command",
           "type": "list of strings",
           "default": "[]",
-          "description": "hall: the command that prints reeve's listing as JSON, program first. Empty leaves the sidebar as herdr draws it; set, the sidebar shows the reeve tree and the bottom row shows key help, and the server reads it when a pane moves into another workspace, to keep one reeve per workspace (see pane move in the CLI reference)."
+          "description": "hall: the command that prints reeve's listing as JSON, program first. Empty leaves the sidebar as herdr draws it; set, the sidebar shows the reeve tree and the bottom row shows key help, and the server reads it when a pane moves into another existing workspace, to keep one reeve per workspace (see pane move in the CLI reference)."
         },
         {
           "key": "reeve.listing_interval_ms",
