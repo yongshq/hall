@@ -474,4 +474,69 @@ mod tests {
         assert_eq!(guard.spec.command, vec!["reeve-listing".to_owned()]);
         assert_eq!(guard.spec.timeout, Duration::from_millis(750));
     }
+
+    #[test]
+    fn the_guard_is_rebuilt_when_the_config_reloads() {
+        let _lock = crate::config::test_config_env_lock().lock().unwrap();
+        let dir = std::env::temp_dir().join(format!(
+            "hall-reeve-move-guard-reload-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        let original_xdg_state_home = std::env::var_os("XDG_STATE_HOME");
+        std::env::set_var(crate::config::CONFIG_PATH_ENV_VAR, &path);
+        // A configured guard keeps its run records under the state folder.
+        std::env::set_var("XDG_STATE_HOME", dir.join("state"));
+
+        let mut app = app(&["home", "held"]);
+        let (aldric, bertil) = (root(&app, 0), root(&app, 1));
+        let aldric_pane = app.state.workspaces[0].tabs[0].root_pane;
+        let session = crate::session::active_name()
+            .unwrap_or_else(|| crate::session::DEFAULT_SESSION_NAME.to_owned());
+        let listing = serde_json::json!({
+            "version": 1,
+            "reeves": [
+                reeve("aldric", &aldric, true, &session),
+                reeve("bertil", &bertil, true, &session),
+            ],
+            "errands": [],
+        });
+        let with_command = format!(
+            "[reeve]\nlisting_command = ['printf', '%s', '{listing}']\nlisting_timeout_ms = 750\n"
+        );
+
+        // No command: nothing is guarded.
+        std::fs::write(&path, "").unwrap();
+        app.reload_config();
+        assert!(app.reeve_move_guard.is_none());
+        assert_eq!(app.reeve_holding_move_target(0, aldric_pane, 1), None);
+
+        // Reloaded with a command: the guard reads it and refuses.
+        std::fs::write(&path, &with_command).unwrap();
+        app.reload_config();
+        let guard = app.reeve_move_guard.as_ref().expect("guard after reload");
+        assert_eq!(guard.spec.timeout, Duration::from_millis(750));
+        let destination = to_tab(&app, 1);
+        let refusal = refused(&move_pane(&mut app, &aldric, destination));
+        assert_eq!(refusal.error.code, "reeve_workspace_held");
+
+        // Reloaded with the command removed: the move goes through.
+        std::fs::write(&path, "").unwrap();
+        app.reload_config();
+        assert!(app.reeve_move_guard.is_none());
+        let destination = to_tab(&app, 1);
+        moved(&move_pane(&mut app, &aldric, destination));
+
+        std::env::remove_var(crate::config::CONFIG_PATH_ENV_VAR);
+        match original_xdg_state_home {
+            Some(value) => std::env::set_var("XDG_STATE_HOME", value),
+            None => std::env::remove_var("XDG_STATE_HOME"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
