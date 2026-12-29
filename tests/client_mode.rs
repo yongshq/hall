@@ -493,6 +493,7 @@ fn server_unreachable_shows_clear_error() {
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_hall"))
         .arg("client")
         .env("HERDR_DISABLE_SOUND", "1")
+        .env("HOME", support::test_home(&config_home))
         .env("XDG_CONFIG_HOME", &config_home)
         .env("XDG_RUNTIME_DIR", &runtime_dir)
         .env("XDG_STATE_HOME", runtime_dir.join("state"))

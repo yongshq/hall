@@ -16,8 +16,14 @@ fn closed_pipe_writer() -> Stdio {
 }
 
 fn run_with_closed_stdout(args: &[&str]) -> Output {
+    // A home folder of the test's own, so the CLI reads nothing of the real one.
+    let home = std::env::temp_dir().join(format!("hall-broken-pipe-home-{}", std::process::id()));
+    std::fs::create_dir_all(&home).unwrap();
     Command::new(env!("CARGO_BIN_EXE_hall"))
         .args(args)
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("XDG_STATE_HOME", home.join(".local/state"))
         .stdout(closed_pipe_writer())
         .stderr(Stdio::piped())
         .output()

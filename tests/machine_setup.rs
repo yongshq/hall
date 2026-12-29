@@ -75,6 +75,9 @@ fn setup(installed: &str, answer: &str, handoff: bool) -> SetupResult {
     .unwrap();
     let status = Command::new(env!("CARGO_BIN_EXE_hall"))
         .args(["status", "client", "--json"])
+        .env("HOME", &root)
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .env("XDG_STATE_HOME", root.join("state"))
         .output()
         .unwrap();
     assert!(status.status.success());

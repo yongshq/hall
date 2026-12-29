@@ -526,3 +526,13 @@ A test server's `HOME` is a folder of the test's own, and so is the `HOME` of ev
 | `src/config/io.rs` | In tests only, the unix `platform_config_dir` and `platform_state_dir` return folders under `test_fallback_home`, a temp folder of the test process. |
 | `src/pane.rs` | In tests only, pane shells get `HOME` and `ZDOTDIR` set to one empty temp folder, `test_shell_home` (was `test_pane_zdotdir`, ZDOTDIR only). |
 | `src/platform/mod.rs` | In tests only, `detached_custom_command_process` (a `/bin/sh -lc` on unix) gets `HOME` set to `test_shell_home`. |
+
+## CLI tests read nothing of the home folder (2026-12-29)
+
+The CLI commands some tests run without a server of their own get a `HOME`, `XDG_CONFIG_HOME` and (where they had none) `XDG_STATE_HOME` of the test's own, so they never read the user's `~/.config/hall-dev/config.toml` or anything else in the home folder.
+
+| File | Change |
+|---|---|
+| `tests/machine_setup.rs` | `hall status client --json` runs with the setup's own `HOME`, `XDG_CONFIG_HOME` and `XDG_STATE_HOME`, as the `machine add` it feeds already did. |
+| `tests/broken_pipe.rs` | Each CLI run gets `HOME` set to a temp folder of the test process, with `XDG_CONFIG_HOME` and `XDG_STATE_HOME` under it. |
+| `tests/client_mode.rs` | `server_unreachable_shows_clear_error` runs `hall client` with `HOME` set to `test_home`. |
