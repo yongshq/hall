@@ -1489,7 +1489,7 @@
           "key": "reeve.listing_timeout_ms",
           "type": "integer",
           "default": "5000",
-          "description": "hall: how long one run of the listing command may take, in milliseconds (at least 100). A run past it is killed with everything it started; the last good tree stays on screen, marked stale. A pane move waits for the listing this long at most, then goes through unchecked."
+          "description": "hall: how long one run of the listing command may take, in milliseconds (at least 100). A run past it is killed with everything it started; the last good tree stays on screen, marked stale. A pane move into another existing workspace waits for the listing this long at most, then goes through unchecked."
         },
         {
           "key": "reeve.alert_focused_reply",

@@ -1083,8 +1083,8 @@ pub struct ReeveConfig {
     /// How often the client runs the listing command, in milliseconds. Default: 1000.
     pub listing_interval_ms: u64,
     /// How long one run of the listing command may take before it is killed, in milliseconds
-    /// (decision 56). A pane move into another workspace waits for the listing this long at
-    /// most, then goes through unchecked (decision 81). Default: 5000.
+    /// (decision 56). A pane move into another existing workspace waits for the listing this
+    /// long at most, then goes through unchecked (decision 81). Default: 5000.
     pub listing_timeout_ms: u64,
     /// Whether a reeve's reply alerts (sound and highlight) while its tab is the focused active
     /// one, which herdr's done notification otherwise skips (decisions 22, 35 and 62).

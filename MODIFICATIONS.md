@@ -490,7 +490,7 @@ The Changes panel lists, by default, only the sets of what the focused pane work
 | `src/app/api/panes.rs` | `handle_pane_move` asks the guard, before anything moves, for a move into another existing workspace (an existing tab there or a new tab there), and refuses with `reeve_workspace_held` naming the reeve there. |
 | `src/app/mod.rs` | The `reeve_move_guard` module; the app's `reeve_move_guard`, from `[reeve]` at start and on every reload. |
 | `src/client/mod.rs` | `reeve_listing` is visible to the rest of the crate, for the server's read. |
-| `src/config/model.rs` | `listing_command`'s doc comment: the server runs it at a pane move too. `listing_timeout_ms`'s: a pane move waits for the listing this long at most. |
+| `src/config/model.rs` | `listing_command`'s doc comment: the server runs it at a pane move too. `listing_timeout_ms`'s: a pane move into another existing workspace waits for the listing this long at most. |
 | `docs/next/website/src/data/config-reference.json` | `reeve.listing_command` and `reeve.listing_timeout_ms`: the read at a pane move, and how long it may wait. |
 | `docs/next/website/src/content/docs/cli-reference.mdx` | `pane move`: the refusal, its code, when the listing is read, and that it fails open. |
 | `docs/next/website/src/content/docs/socket-api.mdx` | `pane.move`'s `reeve_workspace_held` error. |

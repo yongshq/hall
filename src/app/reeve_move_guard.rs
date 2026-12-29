@@ -488,8 +488,11 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.toml");
+        let original_xdg_config_home = std::env::var_os("XDG_CONFIG_HOME");
         let original_xdg_state_home = std::env::var_os("XDG_STATE_HOME");
         std::env::set_var(crate::config::CONFIG_PATH_ENV_VAR, &path);
+        // A reload without pane_history clears the session history under the config folder.
+        std::env::set_var("XDG_CONFIG_HOME", dir.join("config"));
         // A configured guard keeps its run records under the state folder.
         std::env::set_var("XDG_STATE_HOME", dir.join("state"));
 
@@ -533,6 +536,10 @@ mod tests {
         moved(&move_pane(&mut app, &aldric, destination));
 
         std::env::remove_var(crate::config::CONFIG_PATH_ENV_VAR);
+        match original_xdg_config_home {
+            Some(value) => std::env::set_var("XDG_CONFIG_HOME", value),
+            None => std::env::remove_var("XDG_CONFIG_HOME"),
+        }
         match original_xdg_state_home {
             Some(value) => std::env::set_var("XDG_STATE_HOME", value),
             None => std::env::remove_var("XDG_STATE_HOME"),
