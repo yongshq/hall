@@ -1043,6 +1043,29 @@ mod tests {
         }
     }
 
+    /// Points `XDG_CONFIG_HOME` at a test's own temp folder until dropped. A reload
+    /// with pane history off calls `crate::persist::clear_history()`, which deletes
+    /// `session-history.json` under the config folder: without this, the real one
+    /// in the home folder. Hold `config_env_lock()` for as long as this lives.
+    struct ConfigHomeGuard(Option<std::ffi::OsString>);
+
+    impl ConfigHomeGuard {
+        fn set(dir: &std::path::Path) -> Self {
+            let previous = std::env::var_os("XDG_CONFIG_HOME");
+            std::env::set_var("XDG_CONFIG_HOME", dir);
+            Self(previous)
+        }
+    }
+
+    impl Drop for ConfigHomeGuard {
+        fn drop(&mut self) {
+            match self.0.take() {
+                Some(value) => std::env::set_var("XDG_CONFIG_HOME", value),
+                None => std::env::remove_var("XDG_CONFIG_HOME"),
+            }
+        }
+    }
+
     #[test]
     fn git_refresh_deadline_is_suppressed_while_in_flight() {
         let mut app = test_app();
@@ -1689,6 +1712,7 @@ mod tests {
     fn reload_config_updates_live_state() {
         let _guard = config_env_lock().lock().unwrap();
         let path = temp_config_path("reload-config-success");
+        let _config_home = ConfigHomeGuard::set(path.parent().unwrap());
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(
             &path,
@@ -1746,6 +1770,7 @@ mod tests {
     fn reload_config_keeps_kitty_graphics_until_restart() {
         let _guard = config_env_lock().lock().unwrap();
         let path = temp_config_path("reload-config-kitty-graphics");
+        let _config_home = ConfigHomeGuard::set(path.parent().unwrap());
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "[terminal]\nkitty_graphics = false\n").unwrap();
         std::env::set_var(crate::config::CONFIG_PATH_ENV_VAR, &path);
@@ -1773,6 +1798,7 @@ mod tests {
     fn reload_config_requests_client_reload_for_key_only_change() {
         let _guard = config_env_lock().lock().unwrap();
         let path = temp_config_path("reload-config-key-only");
+        let _config_home = ConfigHomeGuard::set(path.parent().unwrap());
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "[keys]\nprefix = \"ctrl+a\"\n").unwrap();
         std::env::set_var(crate::config::CONFIG_PATH_ENV_VAR, &path);
@@ -1793,6 +1819,7 @@ mod tests {
     fn reload_config_requests_client_reload_for_host_cursor_only_change() {
         let _guard = config_env_lock().lock().unwrap();
         let path = temp_config_path("reload-config-host-cursor");
+        let _config_home = ConfigHomeGuard::set(path.parent().unwrap());
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "[ui]\nhost_cursor = \"native\"\n").unwrap();
         std::env::set_var(crate::config::CONFIG_PATH_ENV_VAR, &path);
@@ -1817,6 +1844,7 @@ mod tests {
     fn reload_config_updates_sidebar_token_rows() {
         let _guard = config_env_lock().lock().unwrap();
         let path = temp_config_path("reload-config-sidebar-tokens");
+        let _config_home = ConfigHomeGuard::set(path.parent().unwrap());
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::env::set_var(crate::config::CONFIG_PATH_ENV_VAR, &path);
         let mut app = test_app();
@@ -1890,6 +1918,7 @@ mod tests {
     fn reload_config_invalid_sidebar_bounds_keeps_previous_ui_and_returns_partial() {
         let _guard = config_env_lock().lock().unwrap();
         let path = temp_config_path("reload-config-invalid-sidebar-bounds");
+        let _config_home = ConfigHomeGuard::set(path.parent().unwrap());
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::env::set_var(crate::config::CONFIG_PATH_ENV_VAR, &path);
 
@@ -1927,6 +1956,7 @@ mod tests {
     fn reload_config_disables_invalid_binding_but_applies_valid_keymap_and_other_sections() {
         let _guard = config_env_lock().lock().unwrap();
         let path = temp_config_path("reload-config-invalid-keybind");
+        let _config_home = ConfigHomeGuard::set(path.parent().unwrap());
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(
             &path,
@@ -1960,6 +1990,7 @@ mod tests {
     fn reload_config_applies_known_sibling_and_summarizes_unknown_key() {
         let _guard = config_env_lock().lock().unwrap();
         let path = temp_config_path("reload-config-unknown-key");
+        let _config_home = ConfigHomeGuard::set(path.parent().unwrap());
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::env::set_var(crate::config::CONFIG_PATH_ENV_VAR, &path);
 
@@ -1992,6 +2023,7 @@ mod tests {
     fn reload_config_user_binding_displaces_default_without_rejecting_prefix() {
         let _guard = config_env_lock().lock().unwrap();
         let path = temp_config_path("reload-config-user-binding-displaces-default");
+        let _config_home = ConfigHomeGuard::set(path.parent().unwrap());
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(
             &path,
@@ -2022,6 +2054,7 @@ mod tests {
     fn reload_config_preserves_invalid_ui_section_but_applies_valid_keys() {
         let _guard = config_env_lock().lock().unwrap();
         let path = temp_config_path("reload-config-invalid-ui-section");
+        let _config_home = ConfigHomeGuard::set(path.parent().unwrap());
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(
             &path,
@@ -2056,6 +2089,7 @@ mod tests {
     fn reload_config_preserves_invalid_terminal_section_but_applies_valid_ui() {
         let _guard = config_env_lock().lock().unwrap();
         let path = temp_config_path("reload-config-invalid-terminal-section");
+        let _config_home = ConfigHomeGuard::set(path.parent().unwrap());
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(
             &path,
@@ -2089,6 +2123,7 @@ mod tests {
     fn reload_config_keeps_current_state_on_invalid_toml() {
         let _guard = config_env_lock().lock().unwrap();
         let path = temp_config_path("reload-config-invalid-toml");
+        let _config_home = ConfigHomeGuard::set(path.parent().unwrap());
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "[keys\nnew_workspace = \"g\"\n").unwrap();
         std::env::set_var(crate::config::CONFIG_PATH_ENV_VAR, &path);

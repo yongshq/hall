@@ -494,3 +494,9 @@ The Changes panel lists, by default, only the sets of what the focused pane work
 | `docs/next/website/src/data/config-reference.json` | `reeve.listing_command` and `reeve.listing_timeout_ms`: the read at a pane move into another existing workspace, and how long it may wait. |
 | `docs/next/website/src/content/docs/cli-reference.mdx` | `pane move`: the refusal, its code, when the listing is read, and that it fails open. |
 | `docs/next/website/src/content/docs/socket-api.mdx` | `pane.move`'s `reeve_workspace_held` error. |
+
+## Reload tests keep out of the home folder (2026-12-29)
+
+| File | Change |
+|---|---|
+| `src/app/mod.rs` | The `reload_config_*` tests point `XDG_CONFIG_HOME` at their own temp folder (`ConfigHomeGuard`), so a reload's `clear_history` no longer deletes `session-history.json` in the home folder. |
