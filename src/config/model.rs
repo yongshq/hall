@@ -1111,7 +1111,8 @@ pub struct ChangesConfig {
     pub refresh_interval_ms: u64,
     /// Which sets the Changes panel lists when it shows: `follow`, those of what the focused pane
     /// works on (its errand, its reeve's errands, the errand whose copy it stands in, or its
-    /// folder's repository), or `all`. `a` in the panel switches between them until it hides. Default: follow.
+    /// folder's repository), or `all`. `a` in the panel switches between them until the panel
+    /// hides. Default: follow.
     pub scope: ChangesScopeConfig,
 }
 
