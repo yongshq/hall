@@ -19,6 +19,8 @@ mod git_refresh;
 mod ids;
 pub(crate) mod pane_graphics;
 mod popup;
+// hall: the pane move guard, one reeve per workspace (decision 81).
+pub(crate) mod reeve_move_guard;
 mod runtime;
 mod session;
 pub mod state;
@@ -158,6 +160,9 @@ pub struct App {
     pub(crate) config_reloaded_from_disk: bool,
     client_shell_keybindings_profile: Option<String>,
     endpoint_commands: custom_commands::EndpointCommandRegistry,
+    /// hall: how a pane move reads reeve's listing, none when no listing command is configured
+    /// (decision 81).
+    pub(crate) reeve_move_guard: Option<reeve_move_guard::ReeveMoveGuard>,
 }
 
 pub(crate) const APP_EVENT_CHANNEL_CAPACITY: usize = 256;
@@ -622,6 +627,7 @@ impl App {
             config_reloaded_from_disk: false,
             client_shell_keybindings_profile,
             endpoint_commands,
+            reeve_move_guard: reeve_move_guard::ReeveMoveGuard::from_config(&config.reeve),
         };
         app.configure_tab_bar_status(&config.ui.tab_bar_right, &config.ui.tab_bar_right_separator);
         app.configure_window_title(&config.ui.window_title);
@@ -927,6 +933,11 @@ impl App {
             self.state.default_shell = config.terminal.default_shell.clone();
             self.state.shell_mode = config.terminal.shell_mode;
             self.state.new_terminal_cwd = config.terminal.new_cwd.clone();
+        }
+
+        // hall: a changed `[reeve]` listing command or timeout applies to the next pane move.
+        if !invalid_section("reeve") {
+            self.reeve_move_guard = reeve_move_guard::ReeveMoveGuard::from_config(&config.reeve);
         }
 
         if !invalid_section("worktrees") {

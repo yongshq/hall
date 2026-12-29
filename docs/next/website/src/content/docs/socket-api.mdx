@@ -342,6 +342,14 @@ public pane id in the destination workspace. Subscribers can listen for
 `pane.moved`; Herdr does not emit fake pane close/create events for the moved
 terminal process.
 
+Hall: `pane.move` fails with the error code `reeve_workspace_held` when it would
+bring a live reeve's pane into another existing workspace where another live
+reeve's pane already sits; the message names that reeve and its pane, and
+nothing moves. The server reads reeve's listing (`[reeve] listing_command`) for
+the check, only for such a move, and lets the move through, logged, when the
+listing is not configured or does not read in time; see `pane move` in the CLI
+reference.
+
 `pane.zoom` toggles, enables, or disables zoom for the target pane's tab:
 
 ```json

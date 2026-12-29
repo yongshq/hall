@@ -1109,6 +1109,35 @@ impl App {
             }
         };
 
+        // hall: one reeve per workspace, kept at the door (decision 81). Only a move into
+        // another workspace that already exists reads reeve's listing; a new one holds no reeve.
+        let guarded_ws_idx = match &resolved {
+            ResolvedPaneMoveDestination::ExistingTab {
+                tab_id,
+                cross_workspace: true,
+                ..
+            } => self.parse_tab_id(tab_id).map(|(ws_idx, _)| ws_idx),
+            ResolvedPaneMoveDestination::NewTab { workspace_id, .. } => {
+                self.parse_workspace_id(workspace_id)
+            }
+            _ => None,
+        };
+        if let Some((target_ws_idx, holder)) = guarded_ws_idx.and_then(|target_ws_idx| {
+            self.reeve_holding_move_target(source_ws_idx, source_pane_id, target_ws_idx)
+                .map(|holder| (target_ws_idx, holder))
+        }) {
+            return encode_error(
+                id,
+                "reeve_workspace_held",
+                format!(
+                    "workspace {} already holds reeve {} (pane {}): one reeve per workspace",
+                    self.public_workspace_id(target_ws_idx),
+                    holder.name,
+                    holder.pane_id
+                ),
+            );
+        }
+
         let previous_focus = self.state.current_pane_focus_target();
         let taken = match self
             .state

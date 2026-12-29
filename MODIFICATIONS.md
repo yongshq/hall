@@ -1,6 +1,6 @@
 # Modifications to herdr
 
-Hall is a modified version of herdr v0.9.0 (commit b99002ac99b09e00b4ca692436cb15a6b0d676f1), Apache-2.0; see [NOTICE](NOTICE). Every herdr file hall changes is listed here, kept current with each change. Files hall adds (`crates/`, `scripts/`, hall's own `docs/*.md`, `docs/adr/`, `docs/research/`, `GLOSSARY.md`, `NOTICE`, this file, `tests/hall_separation.rs`, `tests/hall_stop_guard.rs`, `tests/fixtures/hall-endpoint-welcome-1001.json`, `src/client/reeve_listing.rs`, `src/client/shell/reeve_tree.rs`, `src/client/shell/reeve_alerts.rs`, `src/client/shell/tests/reeve_tree.rs`, `src/client/shell/tests/reeve_alerts.rs`, `src/client/changes.rs`, `src/client/shell/changes.rs`, `src/client/shell/changes_render.rs`, `src/client/shell/changes_search.rs` and `src/client/shell/tests/changes.rs`) are hall's own and not listed.
+Hall is a modified version of herdr v0.9.0 (commit b99002ac99b09e00b4ca692436cb15a6b0d676f1), Apache-2.0; see [NOTICE](NOTICE). Every herdr file hall changes is listed here, kept current with each change. Files hall adds (`crates/`, `scripts/`, hall's own `docs/*.md`, `docs/adr/`, `docs/research/`, `GLOSSARY.md`, `NOTICE`, this file, `tests/hall_separation.rs`, `tests/hall_stop_guard.rs`, `tests/fixtures/hall-endpoint-welcome-1001.json`, `src/client/reeve_listing.rs`, `src/app/reeve_move_guard.rs`, `src/client/shell/reeve_tree.rs`, `src/client/shell/reeve_alerts.rs`, `src/client/shell/tests/reeve_tree.rs`, `src/client/shell/tests/reeve_alerts.rs`, `src/client/changes.rs`, `src/client/shell/changes.rs`, `src/client/shell/changes_render.rs`, `src/client/shell/changes_search.rs` and `src/client/shell/tests/changes.rs`) are hall's own and not listed.
 
 ## Repository and build
 
@@ -480,3 +480,17 @@ The Changes panel lists, by default, only the sets of what the focused pane work
 | `src/client/shell/composition.rs` | Resolves the panel's view from the pane focused before it draws. |
 | `docs/next/website/src/data/config-reference.json` | `changes.scope`, an enum of `follow` and `all`. |
 | `docs/next/website/src/content/docs/keyboard.mdx` | The list follows the pane focused (a pane in an errand's copy shows that errand's set), says what it shows, and `a` shows every set until `a` again or the panel hides. |
+
+## One reeve per workspace at pane move (2026-12-29)
+
+`pane.move` refuses to bring a live reeve's pane into another workspace where another live reeve's pane sits, with `reeve_workspace_held`, reading reeve's listing at the move and failing open (decision 81). The check is in hall's own `src/app/reeve_move_guard.rs`.
+
+| File | Change |
+|---|---|
+| `src/app/api/panes.rs` | `handle_pane_move` asks the guard, before anything moves, for a move into another existing workspace (an existing tab there or a new tab there), and refuses with `reeve_workspace_held` naming the reeve there. |
+| `src/app/mod.rs` | The `reeve_move_guard` module; the app's `reeve_move_guard`, from `[reeve]` at start and on every reload. |
+| `src/client/mod.rs` | `reeve_listing` is visible to the rest of the crate, for the server's read. |
+| `src/config/model.rs` | `listing_command`'s doc comment: the server runs it at a pane move too. |
+| `docs/next/website/src/data/config-reference.json` | `reeve.listing_command` and `reeve.listing_timeout_ms`: the read at a pane move, and how long it may wait. |
+| `docs/next/website/src/content/docs/cli-reference.mdx` | `pane move`: the refusal, its code, when the listing is read, and that it fails open. |
+| `docs/next/website/src/content/docs/socket-api.mdx` | `pane.move`'s `reeve_workspace_held` error. |

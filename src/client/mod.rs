@@ -29,7 +29,7 @@ mod handshake;
 mod input;
 mod loop_config;
 mod notifications;
-mod reeve_listing;
+pub(crate) mod reeve_listing;
 mod shell;
 mod shell_runtime;
 mod startup;

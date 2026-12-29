@@ -1477,7 +1477,7 @@
           "key": "reeve.listing_command",
           "type": "list of strings",
           "default": "[]",
-          "description": "hall: the command that prints reeve's listing as JSON, program first. Empty leaves the sidebar as herdr draws it; set, the sidebar shows the reeve tree and the bottom row shows key help."
+          "description": "hall: the command that prints reeve's listing as JSON, program first. Empty leaves the sidebar as herdr draws it; set, the sidebar shows the reeve tree and the bottom row shows key help, and the server reads it when a pane moves into another workspace, to keep one reeve per workspace (see pane move in the CLI reference)."
         },
         {
           "key": "reeve.listing_interval_ms",
@@ -1489,7 +1489,7 @@
           "key": "reeve.listing_timeout_ms",
           "type": "integer",
           "default": "5000",
-          "description": "hall: how long one run of the listing command may take, in milliseconds (at least 100). A run past it is killed with everything it started; the last good tree stays on screen, marked stale."
+          "description": "hall: how long one run of the listing command may take, in milliseconds (at least 100). A run past it is killed with everything it started; the last good tree stays on screen, marked stale. A pane move waits for the listing this long at most, then goes through unchecked."
         },
         {
           "key": "reeve.alert_focused_reply",

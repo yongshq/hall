@@ -22,22 +22,22 @@ use serde::{Deserialize, Serialize};
 use super::ClientLoopEvent;
 
 /// What one read of the listing gave: the listing, or why there is none.
-pub(super) type ReeveListingRead = Result<ReeveListing, String>;
+pub(crate) type ReeveListingRead = Result<ReeveListing, String>;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-pub(super) struct ReeveListing {
+pub(crate) struct ReeveListing {
     #[serde(default)]
-    pub(super) reeves: Vec<ListedReeve>,
+    pub(crate) reeves: Vec<ListedReeve>,
     #[serde(default)]
     pub(super) errands: Vec<ListedErrand>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub(super) struct ListedReeve {
-    pub(super) name: String,
-    pub(super) session: ListedSession,
+pub(crate) struct ListedReeve {
+    pub(crate) name: String,
+    pub(crate) session: ListedSession,
     #[serde(default = "listed_live_default")]
-    pub(super) live: bool,
+    pub(crate) live: bool,
 }
 
 fn listed_live_default() -> bool {
@@ -140,17 +140,17 @@ fn since_or_none<'de, D: serde::Deserializer<'de>>(
 /// herdr's reeves and hands too, in herdr's own sessions, whose names and pane ids would match
 /// hall's (`default`, `w1:p1`).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub(super) struct ListedSession {
+pub(crate) struct ListedSession {
     pub(super) backend: String,
     #[serde(default)]
     pub(super) name: Option<String>,
     #[serde(default)]
-    pub(super) pane_id: Option<String>,
+    pub(crate) pane_id: Option<String>,
 }
 
 impl ListedSession {
     /// Whether this location is in the hall session `session`.
-    pub(super) fn in_session(&self, session: &str) -> bool {
+    pub(crate) fn in_session(&self, session: &str) -> bool {
         self.backend == "hall" && self.name.as_deref() == Some(session)
     }
 }
@@ -280,15 +280,15 @@ impl ListedErrand {
 
 /// The listing command, how often to run it and how long one run may take (decisions 49, 56).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct ReeveListingSpec {
-    pub(super) command: Vec<String>,
-    pub(super) interval: Duration,
-    pub(super) timeout: Duration,
+pub(crate) struct ReeveListingSpec {
+    pub(crate) command: Vec<String>,
+    pub(crate) interval: Duration,
+    pub(crate) timeout: Duration,
 }
 
 impl ReeveListingSpec {
     /// None when no listing command is configured, which leaves herdr's sidebar.
-    pub(super) fn from_config(config: &crate::config::ReeveConfig) -> Option<Self> {
+    pub(crate) fn from_config(config: &crate::config::ReeveConfig) -> Option<Self> {
         (!config.listing_command.is_empty()).then(|| Self {
             command: config.listing_command.clone(),
             interval: Duration::from_millis(config.listing_interval_ms.max(100)),
@@ -311,8 +311,19 @@ const EXIT_GRACE: Duration = Duration::from_millis(100);
 /// Runs the listing command once and parses what it prints, killing it after `timeout`.
 #[cfg(test)]
 pub(super) fn read_listing(command: &[String], timeout: Duration) -> ReeveListingRead {
+    read_listing_now(command, timeout, None)
+}
+
+/// Runs the listing command once, now, and parses what it prints, killing it after `timeout`:
+/// the server's read when a pane moves to another workspace (decision 81). While it runs, a
+/// record of it sits in `runs`, as the reader's does.
+pub(crate) fn read_listing_now(
+    command: &[String],
+    timeout: Duration,
+    runs: Option<&Path>,
+) -> ReeveListingRead {
     let (_stop_tx, stop_rx) = mpsc::channel();
-    read_listing_until(command, timeout, &stop_rx, None).unwrap_or_else(|| Err("stopped".into()))
+    read_listing_until(command, timeout, &stop_rx, runs).unwrap_or_else(|| Err("stopped".into()))
 }
 
 /// Runs the listing command once, in a process group of its own, and parses what it prints.
@@ -557,8 +568,8 @@ fn kill_group(child: &Child) {
 }
 
 /// Where each client keeps the record of its running listing command: the client's state
-/// folder.
-fn runs_dir() -> PathBuf {
+/// folder. The server keeps the record of its move-time read there too (decision 81).
+pub(crate) fn runs_dir() -> PathBuf {
     crate::config::state_dir().join("reeve-listing")
 }
 

@@ -1077,7 +1077,8 @@ impl Default for RemoteConfig {
 #[serde(default)]
 pub struct ReeveConfig {
     /// The command that prints reeve's listing as JSON (docs/listing.md), program first.
-    /// Empty leaves the sidebar as herdr draws it. Default: empty.
+    /// Empty leaves the sidebar as herdr draws it. The server runs it too, once per pane move
+    /// into another workspace, to keep one reeve per workspace (decision 81). Default: empty.
     pub listing_command: Vec<String>,
     /// How often the client runs the listing command, in milliseconds. Default: 1000.
     pub listing_interval_ms: u64,
