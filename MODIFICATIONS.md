@@ -548,3 +548,12 @@ Every git a test runs, its own or one hall spawns under test, reads no global or
 | `src/app/api.rs`, `src/app/api/worktrees.rs`, `src/app/git_refresh.rs`, `src/server/notifications.rs`, `src/workspace/git/test_support.rs` | Tests run git through `git_command`. |
 | `src/pane.rs` | `test_shell_home`'s comment says a test's git uses it too. |
 | `tests/cli/harness.rs` | `run_git` runs with `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, and `HOME` and `XDG_CONFIG_HOME` in a temp folder. |
+
+## Tests' git ignores the repository a git hook points at (2026-12-29)
+
+Every git a test runs drops the variables that point git at another repository (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_COMMON_DIR`, `GIT_NAMESPACE`) and the `-c` settings git passes on (`GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`), so tests run from a git hook in another repository neither write into that repository nor take its settings. Hall's own git outside tests is unchanged.
+
+| File | Change |
+|---|---|
+| `src/noninteractive_process.rs` | `GIT_REPOSITORY_ENV`, the repository-locating names hall's Changes view already dropped, now shared; in tests only, `test_git` drops them and `GIT_CONFIG_PARAMETERS` and `GIT_CONFIG_COUNT`. |
+| `tests/cli/harness.rs` | `run_git` drops the same names. |

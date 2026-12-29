@@ -36,11 +36,29 @@ pub(super) fn path_missing_or_empty(path: &Path) -> bool {
 }
 
 /// Runs git away from the user's home folder: no global or system config, and
-/// a HOME and XDG_CONFIG_HOME of the test's own.
+/// a HOME and XDG_CONFIG_HOME of the test's own. It drops the variables that
+/// point git at another repository and the `-c` settings git passes to its
+/// hooks (`GIT_CONFIG_COUNT` gone, git reads no `GIT_CONFIG_KEY_<n>`), as
+/// `test_git` in `src/noninteractive_process.rs` does, so a run from a git
+/// hook writes into no other repository.
 pub(super) fn run_git(repo: &Path, args: &[&str]) {
     let home = std::env::temp_dir().join("hall-cli-test-git-home");
     fs::create_dir_all(&home).unwrap();
-    let status = Command::new("git")
+    let mut command = Command::new("git");
+    for name in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_COMMON_DIR",
+        "GIT_NAMESPACE",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_COUNT",
+    ] {
+        command.env_remove(name);
+    }
+    let status = command
         .arg("-C")
         .arg(repo)
         .args(args)

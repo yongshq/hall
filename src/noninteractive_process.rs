@@ -11,6 +11,19 @@ pub(crate) fn curl_command() -> Command {
     command("curl")
 }
 
+/// The variables that point git at a repository, index or object store other
+/// than the one its working directory or `-C` names. Git sets several of them
+/// for its hooks, so a process started from a hook inherits them.
+pub(crate) const GIT_REPOSITORY_ENV: [&str; 7] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_NAMESPACE",
+];
+
 /// Builds a `git` subprocess like [`command`], kept by [`test_git`] away
 /// from the user's git config in a test.
 pub(crate) fn git_command() -> Command {
@@ -22,12 +35,23 @@ pub(crate) fn git_command() -> Command {
 /// or `include.path` of the user's) and no `~/.config/git/ignore` or
 /// attributes, because its HOME and XDG_CONFIG_HOME are the test shells' own.
 /// With no global config there is no `user.name` or `user.email`, so a test
-/// commit takes a fixed identity from the environment. Outside a test it
-/// returns `command` as it is.
+/// commit takes a fixed identity from the environment. It also drops the
+/// [`GIT_REPOSITORY_ENV`] variables and the `-c` settings git passes on in
+/// `GIT_CONFIG_PARAMETERS` and `GIT_CONFIG_COUNT`, so tests run from a git
+/// hook in another repository neither write into that repository nor take
+/// its settings. Git reads `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>`
+/// only when `GIT_CONFIG_COUNT` is set, so dropping the count drops them.
+/// Outside a test it returns `command` as it is.
 #[cfg_attr(not(test), allow(unused_mut))]
 pub(crate) fn test_git(mut command: Command) -> Command {
     #[cfg(test)]
     {
+        for name in GIT_REPOSITORY_ENV
+            .into_iter()
+            .chain(["GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"])
+        {
+            command.env_remove(name);
+        }
         let home = crate::pane::test_shell_home();
         command
             .env("HOME", home)

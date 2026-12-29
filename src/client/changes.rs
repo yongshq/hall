@@ -1961,17 +1961,10 @@ fn git_command(dir: &Path, args: &[&str]) -> std::process::Command {
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null());
-    for name in [
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_INDEX_FILE",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-        "GIT_COMMON_DIR",
-        "GIT_NAMESPACE",
-        "GIT_EXTERNAL_DIFF",
-        "GIT_PAGER",
-    ] {
+    for name in crate::noninteractive_process::GIT_REPOSITORY_ENV
+        .into_iter()
+        .chain(["GIT_EXTERNAL_DIFF", "GIT_PAGER"])
+    {
         command.env_remove(name);
     }
     command
